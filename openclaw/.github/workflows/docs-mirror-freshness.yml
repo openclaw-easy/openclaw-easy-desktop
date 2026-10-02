@@ -18,7 +18,6 @@ permissions:
 
 jobs:
   check-mirror-freshness:
-    # Upstream-only maintainer automation; no-op in forks.
     if: github.repository == 'openclaw/openclaw'
     runs-on: ubuntu-latest
     steps:

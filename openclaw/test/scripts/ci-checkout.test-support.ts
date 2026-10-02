@@ -60,7 +60,13 @@ export function readCiCheckoutStep(job: string, name = "Checkout"): Step & { run
 
 export function renderGitTestClock(
   source: string,
-  options: { realClock?: boolean; realDrain?: boolean } = {},
+  options: {
+    realClock?: boolean;
+    realDrain?: boolean;
+    virtualBackoff?: boolean;
+    readyFetchClockAdvanceSeconds?: number;
+    cancelDuringCleanup?: boolean;
+  } = {},
 ): string {
   // Change Python before shell quoting, so injected clock literals cannot alter
   // the generated argument or reintroduce a pipe-backed source transport.
@@ -68,42 +74,99 @@ export function renderGitTestClock(
   if (embedded.test(source)) {
     return source.replace(embedded, (_match, prefix: string, body: string, suffix: string) => {
       const adjusted = renderGitTestClock(body.replaceAll("'\\''", "'"), options);
+      if (options.cancelDuringCleanup && !adjusted.includes("cleanup-cancelled.json")) {
+        throw new Error("Missing embedded Git owner cleanup cancellation boundary");
+      }
       return prefix + adjusted.replaceAll("'", "'\\''") + suffix;
     });
+  }
+  let cancellationSource = source;
+  if (options.cancelDuringCleanup && source.includes("def run_git(")) {
+    const boundary = "            group_signal(child.pid, signal.SIGTERM, deadline)";
+    if (source.split(boundary).length !== 2) {
+      throw new Error("Missing unique Git owner cleanup cancellation boundary");
+    }
+    // Only the selected actor arms this exact child. Keep the real signal,
+    // descendant drain, and owner's cancellation checkpoints intact.
+    cancellationSource = source.replace(
+      boundary,
+      `${boundary}
+            fixture_cancel = os.path.join(os.environ["TMPDIR"], f"cleanup-target-{child.pid}.json")
+            if os.path.exists(fixture_cancel):
+                os.unlink(fixture_cancel)
+                os.kill(os.getpid(), signal.SIGTERM)
+                with open(os.path.join(os.environ["TMPDIR"], "cleanup-cancelled.json"), "x") as receipt:
+                    json.dump(child.pid, receipt)`,
+    );
   }
   // Command deadlines and TERM grace are independent. Real-clock callers keep
   // real grace unless they explicitly opt into the fixture's immediate escalation.
   const clockSource =
     (options.realDrain ?? options.realClock)
-      ? source
-      : source.replace("kill_at = deadline - cleanup_seconds / 2", "kill_at = time.monotonic()");
-  if (options.realClock) {
-    return clockSource;
+      ? cancellationSource
+      : cancellationSource.replace(
+          "kill_at = deadline - cleanup_seconds / 2",
+          "kill_at = time.monotonic()",
+        );
+  // Keep the owner's cancellation checkpoints and requested backoff duration,
+  // but advance its policy clock without sleeping. Cancellation proofs opt out.
+  const backoffSource =
+    (options.virtualBackoff ?? !options.realClock)
+      ? clockSource.replace(
+          /def backoff\(seconds\):\n[\s\S]*?(?=\n\ndef |$)/u,
+          (body) =>
+            body
+              .replace(
+                "def backoff(seconds):",
+                `def backoff(seconds):
+    class FixtureBackoffClock:
+        now = 0
+        def monotonic(self):
+            return self.now
+        def sleep(self, seconds):
+            self.now += seconds
+    fixture_clock = FixtureBackoffClock()
+    print(f"fixture backoff: {seconds}", flush=True)`,
+              )
+              .replaceAll("time.monotonic()", "fixture_clock.monotonic()")
+              .replaceAll("time.sleep(", "fixture_clock.sleep(")
+              .trimEnd() +
+            '\n    print(f"fixture backoff advanced: {fixture_clock.now:.6f}", flush=True)\n',
+        )
+      : clockSource;
+  if (options.realClock && options.readyFetchClockAdvanceSeconds === undefined) {
+    return backoffSource;
   }
   // Only a ready, deliberately stalled tree advances the fetch clock. Real
   // process startup and teardown retain their independent wall-clock watchdogs.
-  return (
-    clockSource
-      .replace(/fetch_timeout_seconds = [^\n]+/u, "fetch_timeout_seconds = 2")
-      .replace(
-        "def run_git(",
-        `def fetch_clock():
-    return 2 * sum(name.startswith("fetch-tick-") and name.endswith(".json")
+  const fetchClockSource = backoffSource
+    .replace(
+      "def run_git(",
+      `def fetch_clock(timeout=None):
+${options.readyFetchClockAdvanceSeconds === undefined ? "" : '    if timeout is not None:\n        print(f"fixture fetch timeout: {timeout}", file=sys.stderr, flush=True)\n'}    return ${options.readyFetchClockAdvanceSeconds ?? 2} * sum(name.startswith("fetch-tick-") and name.endswith(".json")
                    for name in os.listdir(os.environ["TMPDIR"]))
 
 
 def run_git(`,
-      )
-      .replace("deadline = time.monotonic() + timeout", "deadline = fetch_clock() + timeout")
-      .replace(
-        "deadline is not None and time.monotonic() >= deadline",
-        "deadline is not None and fetch_clock() >= deadline",
-      )
+    )
+    .replace(
+      "deadline = time.monotonic() + timeout",
+      options.readyFetchClockAdvanceSeconds === undefined
+        ? "deadline = fetch_clock() + timeout"
+        : 'deadline = fetch_clock(timeout if "fetch" in arguments else None) + timeout',
+    )
+    .replace(
+      "deadline is not None and time.monotonic() >= deadline",
+      "deadline is not None and fetch_clock() >= deadline",
+    );
+  // Deadline-policy proofs retain their actual timeout arguments and drain.
+  if (options.realClock) {
+    return fetchClockSource;
+  }
+  return (
+    fetchClockSource
+      .replace(/fetch_timeout_seconds = [^\n]+/u, "fetch_timeout_seconds = 2")
       .replace(/\btimeout=(?:30|60|120)(?=[,)])/gu, "timeout=2")
-      .replace(
-        /retry_at = time\.monotonic\(\) \+ [^\n]+/u,
-        'print(f"fixture backoff: {seconds}", flush=True)\n    retry_at = time.monotonic() + 0.05',
-      )
       .replace(/--((?:checkout-)?git) 120\b/gu, "--$1 2")
       // Keep pre-fix standalone shell bodies executable for red/green proof.
       .replaceAll("120s git", "2s git")
@@ -194,14 +257,9 @@ export async function withCiCheckoutFixture<T>(
         (process.platform === "win32"
           ? termination?.processTreeState === "terminated"
           : inspectManagedProcessGroup(supervisor, { errorPolicy: "indeterminate" }) === "dead");
-      // Join actual close before checking extinction, sharing the original cleanup budget.
-      const didClose = await Promise.race([
-        closed.then(() => true),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
-        }),
-      ]);
-      clearTimeout(timer);
+      // SIGKILL retires this direct child; retain its native close rather than
+      // abandoning the join when a loaded host delays event delivery.
+      await closed;
       while (!groupDead()) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) {
@@ -211,7 +269,7 @@ export async function withCiCheckoutFixture<T>(
       }
       console.error(
         `Checkout fixture retained at ${root}; no completed report. ` +
-          `Supervisor close: ${didClose}; group extinction: ${groupDead()}. ` +
+          `Supervisor close: true; group extinction: ${groupDead()}. ` +
           `Inspect workflow.log and stop remaining owned writers before removing this exact directory.\n${stderr}`,
       );
     }

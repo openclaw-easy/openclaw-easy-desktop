@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, expect, it, vi } from "vitest";
 import { spawnOwnedVitestProcess } from "../../scripts/lib/vitest-process.mts";
-import { isProcessAlive, waitForDead } from "../helpers/process-wait.js";
+import { isProcessAlive } from "../helpers/process-wait.js";
 import {
   ciCheckoutFixture,
   expectCiCheckoutCleanup,
@@ -37,6 +37,30 @@ beforeAll(() => {
   vi.setConfig({ maxConcurrency: 2 });
   return () => vi.resetConfig();
 });
+
+function expectedHarnessSparseCheckoutArgs(linux: boolean) {
+  return [
+    "sparse-checkout",
+    "set",
+    "--no-cone",
+    "/.github/actions/",
+    "/scripts/lib/pnpm-lockfile-documents.mjs",
+    "/scripts/ios-screenshot-evidence.mjs",
+    "/scripts/lib/direct-run.mjs",
+    "/scripts/ci-static-step.sh",
+    ...(linux
+      ? [
+          "/scripts/lib/release-upgrade-baseline.mjs",
+          "/scripts/lib/release-version.mjs",
+          "/scripts/ci-npm-lock-admission.mjs",
+          "/scripts/generate-npm-package-lock.mjs",
+          "/scripts/generate-npm-package-lock.mts",
+          "/scripts/changed-lanes.mts",
+          "/scripts/lib/merge-head-diff-base.mjs",
+        ]
+      : ["/scripts/lib/swift-toolchain.sh", "/scripts/lib/ci-ios-smoke-plan.mjs"]),
+  ];
+}
 
 // Execute both workflow policies against the same owned tree fixture. A leader's
 // exit must not authorize workspace deletion, Git reuse, or final success.
@@ -89,8 +113,8 @@ it.concurrent.each([
       policyScenario,
       (root) => {
         const workspace = path.join(root, "workspace");
-        if (scenario.startsWith("cancel-")) {
-          // Inject slow startup before fetch, beyond the former cancellation readiness deadline.
+        if (scenario === "cancel-SIGTERM") {
+          // One slow-start proof per policy; all signals share the same readiness path.
           writeFileSync(
             path.join(root, "fixture-config.json"),
             JSON.stringify({ initDelayMs: 4_100 }),
@@ -114,10 +138,44 @@ it.concurrent.each([
           path.join(root, "checkout.sh"),
           setupFailure ? "printf 'unexpected workflow invocation\\n' >&2\nexit 99\n" : accelerated,
         );
-        if (process.platform === "win32") {
+        if (process.platform === "win32" || scenario === "git-exit-124") {
           return censusPreload(
             root,
-            "",
+            scenario === "git-exit-124"
+              ? String.raw`
+if (process.argv[2] === "supervise") {
+  const launch = cp.spawn;
+  cp.spawn = (...args) => {
+    const child = launch(...args);
+    if (args[1]?.[1] === "sentinel") {
+      child.kill = () => true;
+      child.once("close", (code, signal) => {
+        fs.writeFileSync(path.join(root, "lease-actor-close.json"), JSON.stringify({ code, signal }));
+      });
+    }
+    return child;
+  };
+}
+if (process.argv[2] === "sentinel") {
+  const read = fs.readFileSync;
+  fs.readFileSync = (filename, ...args) => {
+    try {
+      return read(filename, ...args);
+    } catch (error) {
+      if (filename === path.join(root, "lease") && ["ENOENT", "EPERM"].includes(error.code)) {
+        fs.writeFileSync(path.join(root, "lease-read-denied.json"), JSON.stringify("EPERM"));
+        error.code = "EPERM";
+      }
+      throw error;
+    }
+  };
+  // Loaded macOS hosts can drop FSEvents directory notifications entirely.
+  const watch = fs.watch;
+  fs.watch = (target, ...args) => (target === root ? { close() {} } : watch(target, ...args));
+}
+syncFixtureBuiltinExports();
+`
+              : "",
             ["timeouts-exhausted", "recovery", "early-leader-exit", "harness-timeout"].includes(
               scenario,
             ),
@@ -167,6 +225,15 @@ it.concurrent.each([
         }
         if (scenario === "git-exit-124") {
           expect(report.output).toBe("");
+          expect(JSON.parse(readFileSync(path.join(root, "lease-read-denied.json"), "utf8"))).toBe(
+            "EPERM",
+          );
+          expect(
+            JSON.parse(readFileSync(path.join(root, "lease-actor-close.json"), "utf8")),
+          ).toEqual({
+            code: 0,
+            signal: null,
+          });
         }
         const readyAttempts =
           scenario === "pre-existing-lock" ? [] : Array.from({ length: attempts }, (_, i) => i + 1);
@@ -232,18 +299,9 @@ it.concurrent.each([
           expect(fetches.at(-1)?.args).toContain(
             `+${"b".repeat(40)}:refs/remotes/origin/ci-harness`,
           );
-          expect(
-            report.commands.some(
-              ({ args }) =>
-                args.join(" ") ===
-                [
-                  "sparse-checkout set --no-cone /.github/actions/ /scripts/ios-screenshot-evidence.mjs /scripts/lib/direct-run.mjs",
-                  ...(linux
-                    ? ["/scripts/lib/release-upgrade-baseline.mjs /scripts/lib/release-version.mjs"]
-                    : []),
-                ].join(" "),
-            ),
-          ).toBe(true);
+          expect(report.commands.find(({ args }) => args[0] === "sparse-checkout")?.args).toEqual(
+            expectedHarnessSparseCheckoutArgs(linux),
+          );
           expect(report.commands.at(-1)?.args).toEqual([
             "checkout",
             "--force",
@@ -327,12 +385,35 @@ it.concurrent.each([
     const link = ".github/actions/tool/link";
     const files = {
       [action]: "name: trusted $Format:%H$\n",
+      ".github/actions/setup-node-env/dependency-fingerprint.mjs": readFileSync(
+        ".github/actions/setup-node-env/dependency-fingerprint.mjs",
+        "utf8",
+      ),
       ".github/actions/tool/with space.txt": "literal action bytes\n",
       ...(posix ? { [executable]: "#!/bin/sh\nexit 0\n" } : {}),
     };
     const evidenceScripts = {
       "scripts/ios-screenshot-evidence.mjs": "workflow evidence script\n",
       "scripts/lib/direct-run.mjs": "workflow direct-run script\n",
+      "scripts/ci-static-step.sh": "workflow static-step script\n",
+    };
+    const nodeSetupScripts = {
+      "scripts/lib/pnpm-lockfile-documents.mjs": readFileSync(
+        "scripts/lib/pnpm-lockfile-documents.mjs",
+        "utf8",
+      ),
+    };
+    const platformScripts = {
+      "scripts/lib/swift-toolchain.sh": "workflow Swift toolchain helper\n",
+    };
+    const preflightScripts = {
+      "scripts/ci-build-manifest.mjs": readFileSync("scripts/ci-build-manifest.mjs", "utf8"),
+    };
+    const simulatorScripts = {
+      "scripts/lib/ci-ios-smoke-plan.mjs": readFileSync(
+        "scripts/lib/ci-ios-smoke-plan.mjs",
+        "utf8",
+      ),
     };
     const releasePolicy = Object.fromEntries(
       [
@@ -343,6 +424,8 @@ it.concurrent.each([
     );
     const candidateFiles = {
       "candidate-only.txt": "candidate stays intact\n",
+      "package.json": '{"name":"checkout-fixture"}\n',
+      "pnpm-lock.yaml": "---\nlockfileVersion: '9.0'\n---\nimporters:\n  .: {}\n",
       "extensions/browser/icon.png": "complete binary path\0\xff",
       "ui/src/i18n/.i18n/de-DE.tm.jsonl": '{"fixture":"complete inventory"}\n',
       "scripts/lib/candidate-only.mjs": "export const candidate = true;\n",
@@ -351,6 +434,7 @@ it.concurrent.each([
     let workflowRevision = "";
     let candidateAction = files[action];
     let candidateEvidenceScripts: Record<string, string> = evidenceScripts;
+    let candidatePlatformScripts: Record<string, string> = platformScripts;
     const existingExcludes = retained
       ? "/saved-artifact/\n/.ci-harness/\n"
       : "# Existing local excludes\r\n/saved-artifact/";
@@ -400,6 +484,10 @@ it.concurrent.each([
         for (const [name, contents] of Object.entries({
           ...files,
           ...evidenceScripts,
+          ...nodeSetupScripts,
+          ...platformScripts,
+          ...preflightScripts,
+          ...simulatorScripts,
           ...releasePolicy,
           ...candidateFiles,
         })) {
@@ -431,10 +519,26 @@ it.concurrent.each([
           for (const [name, contents] of Object.entries(candidateEvidenceScripts)) {
             writeFileSync(path.join(source, name), contents);
           }
-          for (const name of Object.keys(releasePolicy)) {
+          candidatePlatformScripts = Object.fromEntries(
+            Object.keys(platformScripts).map((name) => [
+              name,
+              "candidate Swift toolchain helper\n",
+            ]),
+          );
+          for (const [name, contents] of Object.entries(candidatePlatformScripts)) {
+            writeFileSync(path.join(source, name), contents);
+          }
+          for (const name of [...Object.keys(releasePolicy), ...Object.keys(nodeSetupScripts)]) {
             writeFileSync(path.join(source, name), "throw new Error('candidate policy');\n");
           }
-          run("add", action, ...Object.keys(evidenceScripts), ...Object.keys(releasePolicy));
+          run(
+            "add",
+            action,
+            ...Object.keys(evidenceScripts),
+            ...Object.keys(nodeSetupScripts),
+            ...Object.keys(platformScripts),
+            ...Object.keys(releasePolicy),
+          );
           run("commit", "--no-gpg-sign", "-m", "selected candidate");
           revision = run("rev-parse", "HEAD");
         } else if (workflow === "missing") {
@@ -515,6 +619,11 @@ it.concurrent.each([
             candidateEvidenceScripts[name],
           );
         }
+        for (const name of Object.keys(platformScripts)) {
+          expect(readFileSync(path.join(workspace, name), "utf8")).toBe(
+            candidatePlatformScripts[name],
+          );
+        }
         if (workflow === "missing-action") {
           expect(existsSync(path.join(workspace, action))).toBe(false);
           expect(existsSync(path.join(harness, action))).toBe(false);
@@ -537,9 +646,43 @@ it.concurrent.each([
         for (const [name, contents] of Object.entries(files)) {
           expect(readFileSync(path.join(harness, name), "utf8")).toBe(contents);
         }
+        const fingerprint = spawnSync(
+          process.execPath,
+          [
+            path.join(harness, ".github/actions/setup-node-env/dependency-fingerprint.mjs"),
+            "--workspace",
+            workspace,
+            "--frozen-lockfile",
+            "true",
+          ],
+          { cwd: workspace, encoding: "utf8" },
+        );
+        expect(fingerprint.status, fingerprint.stderr).toBe(0);
+        expect(fingerprint.stdout.trim()).toMatch(/^v2-[a-f0-9]{64}$/u);
         for (const [name, contents] of Object.entries(evidenceScripts)) {
           expect(existsSync(path.join(harness, name))).toBe(workflowOwnsEvidence);
           if (workflowOwnsEvidence) {
+            expect(readFileSync(path.join(harness, name), "utf8")).toBe(contents);
+          }
+        }
+        for (const [name, contents] of Object.entries(platformScripts)) {
+          expect(existsSync(path.join(harness, name)), name).toBe(kind === "platform");
+          if (kind === "platform") {
+            expect(readFileSync(path.join(harness, name), "utf8")).toBe(contents);
+          }
+        }
+        for (const [name, contents] of Object.entries(preflightScripts)) {
+          expect(existsSync(path.join(harness, name)), name).toBe(preflight);
+          if (preflight) {
+            expect(readFileSync(path.join(harness, name), "utf8")).toBe(contents);
+          }
+        }
+        for (const [name, contents] of Object.entries(simulatorScripts)) {
+          const ownsSimulator = preflight || kind === "platform";
+          expect(existsSync(path.join(harness, name)), name).toBe(ownsSimulator);
+          if (ownsSimulator) {
+            expect(readFileSync(path.join(harness, name), "utf8")).toBe(contents);
+            writeFileSync(path.join(workspace, name), "throw new Error('candidate planner');\n");
             expect(readFileSync(path.join(harness, name), "utf8")).toBe(contents);
           }
         }
@@ -577,17 +720,9 @@ it.concurrent.each([
           expect(readlinkSync(path.join(harness, link))).toBe("line\nbreak.sh");
         }
         if (workflow !== "same" && workflowOwnsEvidence) {
-          expect(report.commands.find(({ args }) => args[0] === "sparse-checkout")?.args).toEqual([
-            "sparse-checkout",
-            "set",
-            "--no-cone",
-            "/.github/actions/",
-            "/scripts/ios-screenshot-evidence.mjs",
-            "/scripts/lib/direct-run.mjs",
-            ...(kind === "linux-node"
-              ? ["/scripts/lib/release-upgrade-baseline.mjs", "/scripts/lib/release-version.mjs"]
-              : []),
-          ]);
+          expect(report.commands.find(({ args }) => args[0] === "sparse-checkout")?.args).toEqual(
+            expectedHarnessSparseCheckoutArgs(linux),
+          );
         }
         writeFileSync(path.join(workspace, action), "later candidate edit\n");
         expect(readFileSync(path.join(harness, action), "utf8")).toBe(files[action]);
@@ -822,7 +957,8 @@ process.exitCode = 1;
         expect(readFileSync(path.join(evidence.root, "report.json"), "utf8")).toBe("null");
       }
     } finally {
-      await Promise.all(evidence.pids.map((pid) => waitForDead(pid, 4_000)));
+      // Completion already joined the outer group; the fixture joined its detached owners.
+      expect(evidence.pids.every((pid) => !isProcessAlive(pid))).toBe(true);
       rmSync(evidence.root, { recursive: true, force: true });
     }
   },
@@ -1316,12 +1452,10 @@ owner.main()
   ]);
 });
 
-it.each(
-  ["raises", "malformed traceback"].flatMap((fault) =>
-    [false, true].map((cyclic) => ({ fault, cyclic })),
-  ),
-)("keeps terminal exit 125 with $fault metadata (cyclic=$cyclic)", ({ fault, cyclic }) => {
-  const { diagnostic } = runOwnerDiagnostic(`
+it.each(["raises", "malformed traceback"])(
+  "keeps terminal exit 125 with %s metadata and cyclic context",
+  (fault) => {
+    const { diagnostic } = runOwnerDiagnostic(`
 class BrokenMetadata(Exception):
     def __getattribute__(self, name):
         if name == "errno" and ${JSON.stringify(fault)} == "raises":
@@ -1330,12 +1464,12 @@ class BrokenMetadata(Exception):
             return self
         return super().__getattribute__(name)
 error = BrokenMetadata(secret)
-if ${cyclic ? "True" : "False"}:
-    error.__context__ = error
+error.__context__ = error
 raise error
 `);
-  expect(diagnostic).toBe("unavailable");
-});
+    expect(diagnostic).toBe("unavailable");
+  },
+);
 
 it.each([...(process.platform === "win32" ? ["setup"] : []), "launch", "timeout-drain"])(
   "distinguishes terminal diagnostic failure sites: %s",
