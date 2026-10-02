@@ -15,7 +15,7 @@ const RELEASE_HIGHLIGHTS: Array<{ icon: LucideIcon; title: string; body: string 
   {
     icon: Download,
     title: 'Update from inside the app',
-    body: 'When a newer release is available, the update banner shows download progress and a Restart to install button. Nothing downloads or installs until you click.',
+    body: 'On Windows and Linux, when a newer release of this build is published, the update banner shows download progress and a Restart to install button. Nothing downloads or installs until you click.',
   },
   {
     icon: RefreshCw,
