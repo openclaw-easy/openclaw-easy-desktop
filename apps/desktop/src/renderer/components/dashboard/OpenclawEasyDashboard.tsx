@@ -518,6 +518,10 @@ export function OpenclawEasyDashboard({ uiMode = 'classic' }: { uiMode?: Dashboa
           onDownload={updater.downloadUpdate}
           onDismiss={updater.dismissUpdate}
           colors={colors}
+          phase={updater.phase}
+          percent={updater.percent}
+          error={updater.error}
+          onInstall={updater.installUpdate}
         />
       )}
 

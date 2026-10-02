@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Puzzle, RefreshCw, ShieldCheck, Share2, type LucideIcon } from 'lucide-react'
+import { Download, RefreshCw, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { Modal } from './ui/modal'
 import { useWhatsNewStore } from '../stores/whatsNewStore'
 import { BrandLobster } from './ui/brand-lobster'
@@ -13,14 +13,9 @@ import { BrandLobster } from './ui/brand-lobster'
 // screen — no internals, no version plumbing.
 const RELEASE_HIGHLIGHTS: Array<{ icon: LucideIcon; title: string; body: string }> = [
   {
-    icon: Puzzle,
-    title: 'Add plugins without a restart',
-    body: 'Installing or updating a plugin now takes effect straight away, so the assistant keeps running and your chats stay open.',
-  },
-  {
-    icon: Share2,
-    title: 'Share a conversation',
-    body: 'Publish a read-only link to a conversation when you want to show someone what happened. You choose what gets shared, and you can revoke the link later.',
+    icon: Download,
+    title: 'Update from inside the app',
+    body: 'When a newer release is available, the update banner shows download progress and a Restart to install button. Nothing downloads or installs until you click.',
   },
   {
     icon: RefreshCw,
