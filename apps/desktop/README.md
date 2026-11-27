@@ -168,34 +168,34 @@ The desktop app is built using Electron and Vite for fast development and reliab
 2. WhatsApp session not linked - no active WhatsApp Web listener
 3. Desktop app only showing internal logs instead of actual OpenClaw gateway logs
 
-**Solution**:
+**Solution** (from the root of an [OpenClaw](https://github.com/openclaw/openclaw) checkout, after `pnpm run build` — the vendored `openclaw/` copy in this repo does not build in place; use a Node inside its `engines` range — Bun cannot run the Gateway because it lacks `node:sqlite`):
 
 1. **Enable WhatsApp and fix configuration issues**:
    ```bash
    export OPENCLAW_BUNDLED_PLUGINS_DIR="$PWD/extensions"
    export OPENCLAW_CONFIG_PATH="$HOME/.openclaw/openclaw.json"
-   bun src/index.ts doctor --fix
+   node dist/index.js doctor --fix
    ```
 
 2. **Start OpenClaw gateway with proper environment**:
    ```bash
    export OPENCLAW_BUNDLED_PLUGINS_DIR="$PWD/extensions"
    export OPENCLAW_CONFIG_PATH="$HOME/.openclaw/openclaw.json"
-   bun src/index.ts gateway run --port 18790 --bind loopback --allow-unconfigured
+   node dist/index.js gateway run --port 18789 --bind loopback --allow-unconfigured   # stop the app's Gateway first
    ```
 
 3. **Link WhatsApp Web session**:
    ```bash
    export OPENCLAW_BUNDLED_PLUGINS_DIR="$PWD/extensions"
    export OPENCLAW_CONFIG_PATH="$HOME/.openclaw/openclaw.json"
-   bun src/index.ts channels login --channel whatsapp --account default
+   node dist/index.js channels login --channel whatsapp --account default
    ```
 
 4. **Verify WhatsApp is working**:
    ```bash
    export OPENCLAW_BUNDLED_PLUGINS_DIR="$PWD/extensions"
    export OPENCLAW_CONFIG_PATH="$HOME/.openclaw/openclaw.json"
-   bun src/index.ts channels status
+   node dist/index.js channels status
    ```
 
    You should see: `WhatsApp default (WhatsApp): enabled, configured, linked, running, connected`
@@ -204,7 +204,7 @@ The desktop app is built using Electron and Vite for fast development and reliab
    ```bash
    export OPENCLAW_BUNDLED_PLUGINS_DIR="$PWD/extensions"
    export OPENCLAW_CONFIG_PATH="$HOME/.openclaw/openclaw.json"
-   bun src/index.ts message send --channel whatsapp --target +your-number --message "test"
+   node dist/index.js message send --channel whatsapp --target +your-number --message "test"
    ```
 
 **Technical Details**:

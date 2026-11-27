@@ -390,6 +390,66 @@ if (vendorResult.count > 0) {
   log("no workspace-protocol deps to vendor");
 }
 
+// ── 5c. Vendor pnpm-patched runtime dependencies ─────────────────────────────
+// Upstream patches some runtime deps through pnpm `patchedDependencies` and
+// reaches npm users by listing them in `bundleDependencies`. Neither survives
+// this bundle: the end-user `bun install` fetches the PUBLISHED package from
+// the registry, so the patch silently disappears. The 2026-11-07 sync made that
+// fatal for bonjour, which imports `@homebridge/ciao/native.js` — a file only
+// the patch adds — so LAN discovery failed on every boot of the shipped app.
+// Copy each patched root runtime dep out of the patched install (the lockfile's
+// `patchedDependencies` is what pnpm actually applied) and pin it to file:.
+function vendorPatchedDeps(destDir, workspaceDir) {
+  const lock = fs.readFileSync(path.join(workspaceDir, "pnpm-lock.yaml"), "utf8");
+  const block = lock.match(/^patchedDependencies:\n((?:[ \t]+.*\n)+)/m)?.[1] ?? "";
+  const patched = [...block.matchAll(/^[ \t]+'?(.+?)@([^@'\s]+)'?:/gm)].map((m) => ({
+    name: m[1],
+    version: m[2],
+  }));
+
+  const rootManifestPath = path.join(destDir, "package.json");
+  const rootManifest = JSON.parse(fs.readFileSync(rootManifestPath, "utf8"));
+  const vendored = [];
+  if (lock.includes("\npatchedDependencies:") && patched.length === 0) {
+    fatal("pnpm-lock.yaml has a patchedDependencies block this script could not parse");
+  }
+  for (const { name, version } of patched) {
+    // Only runtime deps of the shipped manifest; dev/UI-only patches never
+    // reach the payload. A runtime dep whose specifier no longer equals the
+    // patched version would silently ship unpatched bytes, so refuse it.
+    const spec = rootManifest.dependencies?.[name];
+    if (spec === undefined) continue;
+    if (spec !== version) {
+      fatal(`${name} is patched at ${version} but the shipped manifest asks for "${spec}" — the bundle would ship it unpatched`);
+    }
+    const srcDir = fs.realpathSync(path.join(workspaceDir, "node_modules", name));
+    const installed = JSON.parse(fs.readFileSync(path.join(srcDir, "package.json"), "utf8"));
+    if (installed.version !== version) {
+      fatal(`patched dependency ${name}@${version} is installed as ${installed.version} — run pnpm install`);
+    }
+    const safe = `patched-${name.replace(/^@/, "").replace(/\//g, "-")}`;
+    const dstDir = path.join(destDir, "vendor", safe);
+    mirror(srcDir, dstDir, { excludeDirNames: ["node_modules"] });
+    // Same reason as 5b: bun parses devDependencies even with --production.
+    const pkg = JSON.parse(fs.readFileSync(path.join(dstDir, "package.json"), "utf8"));
+    delete pkg.devDependencies;
+    fs.writeFileSync(path.join(dstDir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+    rootManifest.dependencies[name] = `file:./vendor/${safe}`;
+    vendored.push(`${name}@${version}`);
+  }
+  if (vendored.length > 0) {
+    fs.writeFileSync(rootManifestPath, JSON.stringify(rootManifest, null, 2) + "\n");
+  }
+  return vendored;
+}
+
+const patchedResult = vendorPatchedDeps(DEST_DIR, WORKSPACE_DIR);
+log(
+  patchedResult.length > 0
+    ? `vendored patched deps: ${patchedResult.join(", ")}`
+    : "no patched runtime deps to vendor",
+);
+
 // ── 6. Bundle stamp ──────────────────────────────────────────────────────────
 // Embed build provenance into the shipped payload so post-release debugging
 // can identify exactly which workspace commit, Node version, and runtime

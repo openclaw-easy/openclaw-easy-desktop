@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Download, RefreshCw, ShieldCheck, type LucideIcon } from 'lucide-react'
+import { MessageCircle, RefreshCw, Send, Wrench, type LucideIcon } from 'lucide-react'
 import { Modal } from './ui/modal'
 import { useWhatsNewStore } from '../stores/whatsNewStore'
 import { BrandLobster } from './ui/brand-lobster'
@@ -13,19 +13,24 @@ import { BrandLobster } from './ui/brand-lobster'
 // screen — no internals, no version plumbing.
 const RELEASE_HIGHLIGHTS: Array<{ icon: LucideIcon; title: string; body: string }> = [
   {
-    icon: Download,
-    title: 'Update from inside the app',
-    body: 'On Windows and Linux, when a newer release of this build is published, the update banner shows download progress and a Restart to install button. Nothing downloads or installs until you click.',
+    icon: Wrench,
+    title: 'Hundreds of fixes',
+    body: 'This update brings the latest OpenClaw engine, with reliability fixes across chats, scheduled tasks, memory and skills. Gemini 2.5 chats that use tools keep working after Google switches the model behind them on December 1.',
+  },
+  {
+    icon: MessageCircle,
+    title: 'Complete replies',
+    body: 'Long answers from models without a published length limit no longer get cut off partway through.',
+  },
+  {
+    icon: Send,
+    title: 'Cleaner chat-app messages',
+    body: 'Lists, tables and formatting in Telegram, WhatsApp and Discord replies now come through the way the assistant wrote them, and contacts shared on WhatsApp arrive intact.',
   },
   {
     icon: RefreshCw,
     title: 'Your data gets an upgrade',
-    body: 'The first launch moves your settings and history to a new storage format. It happens automatically and may take a moment before the assistant comes online.',
-  },
-  {
-    icon: ShieldCheck,
-    title: 'Staying on this version',
-    body: 'Once your data is upgraded, older versions of the app can no longer read it. Keep this version or newer.',
+    body: 'The first launch moves your settings and history to a newer storage format, which can take a moment. After that, older versions of the app can no longer read it.',
   },
 ]
 
