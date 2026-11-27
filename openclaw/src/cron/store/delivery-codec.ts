@@ -2,7 +2,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CronDelivery } from "../types.js";
 
-const FAILURE_DESTINATION_FIELDS = ["channel", "to", "accountId", "mode"] as const;
+const FAILURE_DESTINATION_FIELDS = ["channel", "to", "threadId", "accountId", "mode"] as const;
 
 export const CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE =
   'cron delivery requires an explicit mode: "none", "announce", or "webhook"; run openclaw doctor --fix for legacy settings or explicitly edit delivery.mode';
@@ -39,7 +39,7 @@ export function deliveryToJson(delivery: CronDelivery): Record<string, unknown> 
 }
 
 /** Restores JSON null overrides as present-but-undefined runtime properties. */
-export function deliveryFromJson(value: unknown): CronDelivery | undefined {
+function deliveryFromJson(value: unknown): CronDelivery | undefined {
   if (!isRecord(value) || !hasCanonicalCronDeliveryMode(value)) {
     return undefined;
   }
@@ -55,4 +55,9 @@ export function deliveryFromJson(value: unknown): CronDelivery | undefined {
       ),
     ),
   } as CronDelivery;
+}
+
+export function decodeCronJobConfig(jobJson: Record<string, unknown>): Record<string, unknown> {
+  const delivery = deliveryFromJson(jobJson.delivery);
+  return delivery ? { ...jobJson, delivery } : jobJson;
 }

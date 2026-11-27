@@ -49,6 +49,7 @@ export function selectAffectedBoundaryPackages(
   extensionIds: string[],
   changes: Change[],
   base?: string,
+  { includeTestSources = false }: { includeTestSources?: boolean } = {},
 ): Selection {
   const reasons = new Map<string, string>();
   let sharedChange: string | undefined;
@@ -66,9 +67,12 @@ export function selectAffectedBoundaryPackages(
       changedEntries.add(`openclaw/plugin-sdk/${entry}`);
     }
     if (
-      (/^(?:src|packages)\//u.test(file) &&
+      ((/^(?:src|packages)\//u.test(file) ||
+        (includeTestSources &&
+          (file.startsWith("scripts/") ||
+            (file.startsWith("extensions/") && !extensionIds.includes(owner ?? ""))))) &&
         SOURCE.test(file) &&
-        !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file)) ||
+        (includeTestSources || !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file))) ||
       /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig[^/]*\.json)$/u.test(file) ||
       /^scripts\/(?:lib\/plugin-sdk-|(?:prepare|check|compile)-extension.*boundary)/u.test(file)
     ) {
@@ -83,13 +87,18 @@ export function selectAffectedBoundaryPackages(
     }
   }
   if (changedEntries.size > 0) {
+    const changedSpecifiers = [...changedEntries];
     const files = execFileSync("git", ["ls-files", "-z", "--", "extensions"], {
       cwd: rootDir,
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
     })
       .split("\0")
-      .filter((file) => SOURCE.test(file) && !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file));
+      .filter(
+        (file) =>
+          SOURCE.test(file) &&
+          (includeTestSources || !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file)),
+      );
     const sources: { fileName: string; text: string; owner: string }[] = [];
     for (const file of files) {
       const owner = file.split("/")[1]!;
@@ -105,7 +114,8 @@ export function selectAffectedBoundaryPackages(
         continue;
       }
       const source = readFileSync(resolve(rootDir, file), "utf8");
-      if (!source.includes("openclaw/plugin-sdk/") && !source.includes("\\")) {
+      // Escapes can hide a matching specifier; otherwise only parse possible consumers.
+      if (!source.includes("\\") && !changedSpecifiers.some((entry) => source.includes(entry))) {
         continue;
       }
       sources.push({ fileName: file, text: source, owner });

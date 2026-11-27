@@ -50,12 +50,10 @@ enum ChatSessionBatchMutationRunner {
         var succeeded: [(Int, String)] = []
         var failures: [String: String] = [:]
         await withTaskGroup(of: (Int, String, String?).self) { group in
-            var nextIndex = 0
-            while nextIndex < limit {
-                let index = nextIndex
+            for index in 0..<limit {
                 group.addTask { await run(index) }
-                nextIndex += 1
             }
+            var nextIndex = limit
             while let (index, key, error) = await group.next() {
                 if let error {
                     failures[key] = error
@@ -132,6 +130,9 @@ struct ChatSessionInspectorSheet: View {
     @Bindable var viewModel: OpenClawChatViewModel
 
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(\.openClawChatWindowCommands) private var windowCommands
+    #endif
     @State private var legacySession: OpenClawChatSessionEntry
     private let target: OpenClawChatSessionTarget
     private let sessionID: String?
@@ -185,7 +186,10 @@ struct ChatSessionInspectorSheet: View {
                         .help("Copy session key")
                     }
                     self.optionalRow("Kind", self.details.kind)
-                    self.optionalRow("Agent", self.details.agentID)
+                    self.optionalRow(
+                        "Agent",
+                        self.details
+                            .agentID ?? (self.viewModel.sidebarData == nil ? nil : self.displayedSession.agentId))
                 }
 
                 Section("Organization") {
@@ -202,6 +206,11 @@ struct ChatSessionInspectorSheet: View {
                     .disabled(self.isMutatingGroup)
                     Toggle("Pinned", isOn: self.pinnedBinding)
                         .font(OpenClawChatTypography.body)
+                        #if os(macOS)
+                        .disabled(self.windowCommands?.sessionMenuActions.canTogglePin(
+                            self.displayedSession,
+                            at: self.viewModel.sidebarRosterClock.gatewayDate()) != true)
+                        #endif
                     Toggle("Archived", isOn: self.archivedBinding)
                         .font(OpenClawChatTypography.body)
                         .disabled(!ChatSessionSidebarModel.canArchiveSession(
@@ -303,7 +312,15 @@ struct ChatSessionInspectorSheet: View {
 
     private var pinnedBinding: Binding<Bool> {
         Binding(
-            get: { self.displayedSession.isPinned },
+            get: {
+                #if os(macOS)
+                self.windowCommands?.sessionMenuActions.isPinnedForAction(
+                    self.displayedSession,
+                    at: self.viewModel.sidebarRosterClock.gatewayDate()) ?? self.displayedSession.isPinned
+                #else
+                self.displayedSession.isPinned
+                #endif
+            },
             set: { pinned in
                 guard self.canonicalSession != nil else { return }
                 self.displayedSession.pinned = pinned
@@ -630,6 +647,7 @@ public struct ChatNewSessionOptionsPopover: View {
                 Toggle(isOn: self.$usesWorktree) {
                     Text("Separate working copy")
                         .font(OpenClawChatTypography.formControl.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .toggleStyle(.switch)
                 .disabled(self.agentOptions.isLoading || self.isCreating || self.agentOptions.selectedAgent?
@@ -688,6 +706,7 @@ public struct ChatNewSessionOptionsPopover: View {
                     Text("Create Thread").font(OpenClawChatTypography.formControl.weight(.medium))
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(OpenClawChatTheme.accent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(
                     self.agentOptions.isLoading || self.isCreating || self.agentOptions.selectedAgentID.isEmpty || self

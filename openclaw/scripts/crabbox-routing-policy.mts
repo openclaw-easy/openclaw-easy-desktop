@@ -48,10 +48,9 @@ export function crabboxProviderChain({
   const cloudFallback = ["azure", "aws"];
   switch (workload) {
     case "ci-fast":
-      return available(["blacksmith-testbox", "daytona", ...cloudFallback], providers);
     case "ci-proof":
     case "release-proof":
-      return available(["blacksmith-testbox", "daytona", ...cloudFallback], providers);
+      return available(["ascii-box", "daytona", ...cloudFallback], providers);
     case "interactive":
       return available(["daytona", ...cloudFallback], providers);
     case "desktop":
