@@ -42,3 +42,7 @@ installer-resources/version.json
 test-results-*/
 test-results-*/*.txt
 test-results-*/*.log
+
+# Playwright output (screenshots and traces of the local machine)
+test-results/
+playwright-report/
