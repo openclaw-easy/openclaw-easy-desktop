@@ -471,12 +471,19 @@ function installResolver(): void {
         const aliasTarget = resolveAliasTargetForParentUrl(specifier, context.parentURL);
         // An aliased `.ts` parent importing `./sibling.js` has no such file on disk,
         // and nextResolve throws on it, so this fallback has to precede that call.
-        const resolvedTarget =
-          aliasTarget ??
-          resolveTypeScriptSiblingTargetForParentUrl(specifier, context.parentURL);
-        const resolved = resolvedTarget
-          ? { shortCircuit: true, url: pathToFileURL(resolvedTarget).href }
-          : nextResolve(specifier, context);
+        const siblingTarget = aliasTarget
+          ? undefined
+          : resolveTypeScriptSiblingTargetForParentUrl(specifier, context.parentURL);
+        const resolved = aliasTarget
+          ? nextResolve(
+              context.conditions.includes("require")
+                ? aliasTarget
+                : pathToFileURL(aliasTarget).href,
+              context,
+            )
+          : siblingTarget
+            ? { shortCircuit: true, url: pathToFileURL(siblingTarget).href }
+            : nextResolve(specifier, context);
         if (context.conditions.includes("import") && resolved.url.startsWith("file:")) {
           const filename = fileURLToPath(resolved.url);
           const sdkRoot = path.dirname(filename);
@@ -499,8 +506,12 @@ function installResolver(): void {
             try {
               Module.createRequire(import.meta.url)(sdkTarget);
             } catch (error) {
+              const code = isRecord(error) ? error.code : undefined;
               // Host-only async graphs remain valid ESM imports, even without a CJS consumer.
-              if (!hostSdkTarget || !isRecord(error) || error.code !== "ERR_REQUIRE_ASYNC_MODULE") {
+              if (
+                code !== "ERR_REQUIRE_ESM_RACE_CONDITION" &&
+                !(hostSdkTarget && code === "ERR_REQUIRE_ASYNC_MODULE")
+              ) {
                 throw error;
               }
             }
