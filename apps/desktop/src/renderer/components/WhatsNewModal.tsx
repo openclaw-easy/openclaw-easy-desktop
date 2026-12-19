@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { MessageCircle, RefreshCw, Send, Wrench, type LucideIcon } from 'lucide-react'
+import { Globe, MessageCircle, RefreshCw, Wrench, type LucideIcon } from 'lucide-react'
 import { Modal } from './ui/modal'
 import { useWhatsNewStore } from '../stores/whatsNewStore'
 import { BrandLobster } from './ui/brand-lobster'
@@ -15,17 +15,17 @@ const RELEASE_HIGHLIGHTS: Array<{ icon: LucideIcon; title: string; body: string 
   {
     icon: Wrench,
     title: 'Hundreds of fixes',
-    body: 'This update brings the latest OpenClaw engine, with reliability fixes across chats, scheduled tasks, memory and skills. Gemini 2.5 chats that use tools keep working after Google switches the model behind them on December 1.',
+    body: 'This update brings the latest OpenClaw engine, with reliability fixes across chats, tools, scheduled tasks and updates.',
   },
   {
     icon: MessageCircle,
-    title: 'Complete replies',
-    body: 'Long answers from models without a published length limit no longer get cut off partway through.',
+    title: 'Fewer stalled tasks',
+    body: 'Long-running commands now get their full time limit instead of stopping early, and a backup model can take over and finish a reply when your main model fails partway through.',
   },
   {
-    icon: Send,
-    title: 'Cleaner chat-app messages',
-    body: 'Lists, tables and formatting in Telegram, WhatsApp and Discord replies now come through the way the assistant wrote them, and contacts shared on WhatsApp arrive intact.',
+    icon: Globe,
+    title: 'Fuller web reading',
+    body: 'Long web pages and multi-page results now use your model\'s full reading budget instead of being cut off at 20,000 characters.',
   },
   {
     icon: RefreshCw,
