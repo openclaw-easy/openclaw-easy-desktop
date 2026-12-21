@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Globe, MessageCircle, RefreshCw, Wrench, type LucideIcon } from 'lucide-react'
+import { Hand, MessageCircle, RefreshCw, Users, type LucideIcon } from 'lucide-react'
 import { Modal } from './ui/modal'
 import { useWhatsNewStore } from '../stores/whatsNewStore'
 import { BrandLobster } from './ui/brand-lobster'
@@ -13,24 +13,24 @@ import { BrandLobster } from './ui/brand-lobster'
 // screen — no internals, no version plumbing.
 const RELEASE_HIGHLIGHTS: Array<{ icon: LucideIcon; title: string; body: string }> = [
   {
-    icon: Wrench,
-    title: 'Hundreds of fixes',
-    body: 'This update brings the latest OpenClaw engine, with reliability fixes across chats, tools, scheduled tasks and updates.',
-  },
-  {
     icon: MessageCircle,
-    title: 'Fewer stalled tasks',
-    body: 'Long-running commands now get their full time limit instead of stopping early, and a backup model can take over and finish a reply when your main model fails partway through.',
+    title: 'More dependable WhatsApp and Telegram',
+    body: 'WhatsApp replies that could not go out during a dropped connection are sent once it comes back. If you edit a message before your assistant picks it up, it now reads the corrected version.',
   },
   {
-    icon: Globe,
-    title: 'Fuller web reading',
-    body: 'Long web pages and multi-page results now use your model\'s full reading budget instead of being cut off at 20,000 characters.',
+    icon: Hand,
+    title: 'Stop without starting over',
+    body: 'When you stop a reply partway through, your assistant now keeps the earlier conversation in mind for your next message.',
+  },
+  {
+    icon: Users,
+    title: 'Better teamwork between agents',
+    body: 'When agents split up a task, they are better at waiting for everyone to finish. Fixes cover results that went missing or arrived twice.',
   },
   {
     icon: RefreshCw,
-    title: 'Your data gets an upgrade',
-    body: 'The first launch moves your settings and history to a newer storage format, which can take a moment. After that, older versions of the app can no longer read it.',
+    title: 'Your chat history gets an upgrade',
+    body: 'The first launch updates how your chat history is stored, which can take a moment. Versions older than 2026.11.27 can no longer read it afterwards.',
   },
 ]
 

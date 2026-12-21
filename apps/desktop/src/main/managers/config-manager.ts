@@ -974,9 +974,6 @@ export class ConfigManager {
               fallbacks: config.fallbacks || []
             },
             timeoutSeconds: 600,  // Default agent timeout (10 minutes) per OpenClaw docs
-            compaction: {
-              mode: 'safeguard'
-            },
             maxConcurrent: 4,
             subagents: {
               maxConcurrent: 8

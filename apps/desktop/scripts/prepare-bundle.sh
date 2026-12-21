@@ -35,7 +35,7 @@ BUN_DIR="$DESKTOP_DIR/installer-resources/bun"
 # node:sqlite (Node 22.5+/24+), which bun does not provide — so the gateway
 # and `agents add` need a real Node runtime. Bun stays only as the dependency
 # installer. Keep in sync with .github/workflows/{build-desktop,release}.yml.
-NODE_VERSION="24.22.1"
+NODE_VERSION="24.24.0"
 NODE_DIR="$DESKTOP_DIR/installer-resources/node"
 OPENCLAW_DIR="$DESKTOP_DIR/installer-resources/openclaw"
 

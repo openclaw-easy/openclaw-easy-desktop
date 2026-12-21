@@ -1240,6 +1240,15 @@ describe('ConfigManager', () => {
       expect(config.gateway.port).toBe(18800)
       expect(config.agents).toBeDefined()
     })
+
+    it('does not write the retired agents.defaults.compaction.mode', async () => {
+      fs.writeFileSync(configPath, JSON.stringify({
+        agents: { defaults: { compaction: { idle: false } } },
+      }))
+      await mgr.createDefaultConfig(18800)
+      const compaction = readConfig().agents.defaults.compaction
+      expect(compaction).toEqual({ idle: false })
+    })
   })
 
   // ── updateGatewayPort ──────────────────────────────────────────────
