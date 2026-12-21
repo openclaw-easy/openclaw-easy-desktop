@@ -53,10 +53,6 @@ const targets = [
 const sourceExtensions = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs"]);
 const sourcePattern = "**/*.{ts,tsx,js,mjs,cjs}";
 const testPattern = "**/*.{test,e2e.test,live.test}.{ts,tsx,js,mjs,cjs}";
-// Keep local agent support trees and vendored snapshots classified but outside jscpd.
-// `moltbot-easy/` is the downstream private product that ships with this fork —
-// it has its own duplication policy and shouldn't be cross-compared against the
-// upstream openclaw source tree.
 const intentionallyUnscannedPrefixes = [".agents/", "vendor/", "moltbot-easy/"];
 
 const generatedIgnores = [
@@ -68,7 +64,6 @@ const generatedIgnores = [
   "**/.build/**",
   "**/.artifacts/**",
   "vendor/**",
-  // napi-rs generates the iroh binding loader and its type declarations.
   "crates/openclaw-iroh-node/index.js",
   "crates/openclaw-iroh-node/index.d.ts",
 ];

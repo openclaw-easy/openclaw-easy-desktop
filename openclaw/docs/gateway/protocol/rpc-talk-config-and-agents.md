@@ -31,7 +31,7 @@ RPC method families for Talk and TTS, secrets, config, update, and wizard flows,
 - `talk.client.say` submits `{ sessionKey, voiceSessionId, text }` for playback through a ready Gateway-controlled call owned by the requesting connection. It requires `operator.talk` and nonblank text of at most 1,024 UTF-8 bytes. `{ accepted: true }` confirms provider submission, not audible playback. It neither starts an agent task nor queues speech for a later connection.
 - `talk.client.steer` sends session-scoped active-run voice control for client-owned realtime transports. The gateway resolves owned active work from `sessionKey`, without a voice call ID, and returns a structured accepted/rejected result instead of silently dropping steering. Provider-attached Gateway controls are call-scoped instead.
 - `talk.event` is the single Talk event channel for realtime, transcription, STT/TTS, managed-room, telephony, and meeting adapters.
-- `talk.speak` synthesizes speech through the active Talk speech provider.
+- `talk.speak` synthesizes speech through the active Talk speech provider. A reply longer than `tts.maxTextLength` after Markdown conversion is spoken up to that limit and ends with `...`.
 - `tts.status` returns TTS enabled state, active provider, fallback providers, and provider config state.
 - `tts.providers` returns the visible TTS provider inventory.
 - `tts.enable` and `tts.disable` toggle TTS prefs state.
@@ -61,7 +61,7 @@ providers ignore barge-in and end the session on an explicit output stop.
 - `secrets.resolve` resolves command-target secret assignments for a specific command/target set.
 - `secrets.store.list` (`operator.admin`) returns team-scoped metadata and values only for `kind: "env"` entries. `kind: "secret"` entries use a distinct result shape with no value field; there is no reveal method.
 - `secrets.store.set` and `secrets.store.delete` (`operator.admin`) create/update or soft-delete one team-scoped entry. After a successful write, the Gateway refreshes the active secrets runtime only when the name is referenced by a `store` SecretRef in the active source config.
-- `config.get` returns the current on-disk config snapshot, opaque authored `hash` covering root-file bytes and captured include identities and content, resolved `configRevisionHash`, and optional `appliedConfigHash` for the resolved revision accepted by the active Gateway runtime.
+- `config.get` returns the saved config, authored `hash`, resolved `configRevisionHash`, and optional `appliedConfigHash` for the active revision. `applyFailed: true` means the Gateway failed to apply this saved revision. Deferred activation alone omits it.
 - `config.set` writes a validated config payload.
 - `config.patch` merges a partial config update. Destructive array replacement requires the affected path in `replacePaths`; nested arrays under array entries use `[]` paths such as `agents.entries.*.skills`.
 - `config.apply` validates + replaces the full config payload.

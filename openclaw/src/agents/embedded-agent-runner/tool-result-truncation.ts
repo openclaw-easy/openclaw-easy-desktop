@@ -2,20 +2,14 @@ import { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import type { AgentContextPruningConfig } from "../../config/types.agent-defaults.js";
-import { createDedupeCache } from "../../infra/dedupe.js";
-import { formatErrorMessage } from "../../infra/errors.js";
-import { emitSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "../glob-pattern.js";
 import type { AgentMessage } from "../runtime/index.js";
-import type { SessionManager } from "../sessions/index.js";
 import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
 import { readCacheTtlCheckpoint } from "./cache-ttl-checkpoint.js";
-import { log } from "./logger.js";
 import {
   recordToolResultPromptProjection,
   type ToolResultPromptProjectionState,
@@ -40,7 +34,6 @@ import {
   sliceToolResultTextTailToBudget,
   sliceToolResultTextToBudget,
 } from "./tool-result-text-budget.js";
-import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.js";
 
 export {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
@@ -51,6 +44,29 @@ const AGGREGATE_TOOL_RESULT_CONTEXT_SHARE = 0.5;
 const CACHE_TTL_IMAGE_CHARS = 8_000;
 const CACHE_TTL_IMAGE_MARKER = "[image removed during context pruning]";
 const CACHE_TTL_DEFAULT_PLACEHOLDER = "[Old tool result content cleared]";
+const WARM_EVICTION_MIN_CANDIDATE_CHARS = 2_000;
+const WARM_EVICTION_MIN_DEAD_CHARS_FLOOR = 32_000;
+const WARM_EVICTION_DEAD_CHARS_PER_RATIO = 4_800;
+const WARM_EVICTION_MIN_DS_RATIO_FLOOR = 0.5;
+const WARM_EVICTION_MAX_PAYBACK_TURNS = 6;
+
+export function resolveCacheWriteToReadRatio(params: {
+  cost?: { input?: number; cacheRead?: number; cacheWrite?: number };
+  retention?: "none" | "short" | "long";
+}): number | undefined {
+  if (params.retention !== "short" && params.retention !== "long") {
+    return undefined;
+  }
+  const input = params.cost?.input ?? 0;
+  const read = params.cost?.cacheRead ?? 0;
+  if (!(input > 0 && read > 0)) {
+    return undefined;
+  }
+  const baseWrite = Math.max(params.cost?.cacheWrite ?? 0, input);
+  const write = params.retention === "long" ? Math.max(baseWrite, 2 * input) : baseWrite;
+  const ratio = write / read;
+  return Number.isFinite(ratio) && ratio > 1 ? ratio : undefined;
+}
 
 type CacheTtlPruningSettings = {
   ttlMs: number;
@@ -69,9 +85,7 @@ export function resolveCacheTtlPruningSettings(
   let ttlMs = 5 * 60_000;
   try {
     ttlMs = config.ttl ? parseDurationMs(config.ttl, { defaultUnit: "m" }) : ttlMs;
-  } catch {
-    // Invalid durations retain the shipped five-minute default.
-  }
+  } catch {}
   const normalize = normalizeLowercaseStringOrEmpty;
   const deny = compileGlobPatterns({ raw: config.tools?.deny, normalize });
   const allow = compileGlobPatterns({ raw: config.tools?.allow, normalize });
@@ -165,15 +179,133 @@ function softPruneCacheTtlToolResult(
   if (!hasImage && text.length <= 4_000) {
     return message;
   }
+  const headAndTail =
+    text.length <= 4_000
+      ? text
+      : `${sliceUtf16Safe(text, 0, 1_500)}\n...\n${sliceUtf16Safe(text, -1_500)}`;
+  const spill = text.length > 4_000 ? resolveVisibleToolResultSpill(message) : undefined;
+  const spillFooter = spill ? formatFullOutputFooter(spill.path) : undefined;
+  const spillNote = spillFooter && !headAndTail.includes(spillFooter) ? ` ${spillFooter}.` : "";
   const projected =
     text.length <= 4_000
       ? text
-      : `${sliceUtf16Safe(text, 0, 1_500)}\n...\n${sliceUtf16Safe(text, -1_500)}\n\n` +
-        `[Tool result trimmed: kept first 1500 chars and last 1500 chars of ${text.length} chars.]`;
+      : `${headAndTail}\n\n` +
+        `[Tool result trimmed: kept first 1500 chars and last 1500 chars of ${text.length} chars.${spillNote}]`;
   return { ...message, content: freezeTrustedJsonSnapshot([{ type: "text", text: projected }]) };
 }
 
-/** Projects expired cache-TTL history without mutating the transcript. */
+function formatHardClearCacheTtlText(
+  placeholder: string,
+  source: AgentMessage | undefined,
+): string {
+  if (source?.role !== "toolResult") {
+    return placeholder;
+  }
+  const spill = resolveVisibleToolResultSpill(source);
+  if (!spill) {
+    return placeholder;
+  }
+  const kind = spill.truncated ? "partial" : "full";
+  const count = spill.truncated
+    ? ` (${spill.chars === undefined ? "capped content" : `first ${spill.chars} chars`})`
+    : "";
+  return `${placeholder}\n[${kind} output preserved — ${formatFullOutputFooter(spill.path)}${count}; read it if the output is needed]`;
+}
+
+function selectWarmCacheBustCandidates(params: {
+  messages: AgentMessage[];
+  rawMessages: AgentMessage[];
+  messageChars: number[];
+  settings: CacheTtlPruningSettings;
+  projectionState: ToolResultPromptProjectionState;
+  projectionKeys: Array<string | undefined>;
+  cacheWriteToReadRatio: number;
+}): number[] | undefined {
+  const { messages, rawMessages, messageChars, settings, projectionState, projectionKeys } = params;
+  const firstUserIndex = messages.findIndex((message) => message.role === "user");
+  const assistantIndices = messages.flatMap((message, index) =>
+    message.role === "assistant" ? [index] : [],
+  );
+  const cutoff = assistantIndices.at(-3) ?? -1;
+  const lastAssistantIndex = assistantIndices.at(-1) ?? -1;
+  if (firstUserIndex < 0 || cutoff <= firstUserIndex || lastAssistantIndex < 0) {
+    return undefined;
+  }
+  const candidates: Array<{ index: number; deadChars: number; stubChars: number }> = [];
+  for (let index = firstUserIndex; index < cutoff; index++) {
+    const message = messages[index];
+    if (
+      message?.role !== "toolResult" ||
+      !settings.isToolPrunable(typeof message.toolName === "string" ? message.toolName : "")
+    ) {
+      continue;
+    }
+    const key = projectionKeys[index];
+    if (key && projectionState.replacements.get(key)?.cacheTtl === "hard") {
+      continue;
+    }
+    const chars = messageChars[index] ?? 0;
+    if (chars <= WARM_EVICTION_MIN_CANDIDATE_CHARS) {
+      continue;
+    }
+    const stubChars = estimateStringChars(
+      formatHardClearCacheTtlText(settings.placeholder, rawMessages[index]),
+    );
+    const deadChars = chars - stubChars;
+    if (deadChars > 0) {
+      candidates.push({ index, deadChars, stubChars });
+    }
+  }
+  if (candidates.length === 0) {
+    return undefined;
+  }
+
+  const ratio = params.cacheWriteToReadRatio;
+  const minDeadChars = Math.max(
+    WARM_EVICTION_MIN_DEAD_CHARS_FLOOR,
+    Math.round(WARM_EVICTION_DEAD_CHARS_PER_RATIO * ratio),
+  );
+  const minDsRatio = Math.max(
+    WARM_EVICTION_MIN_DS_RATIO_FLOOR,
+    (ratio - 1) / WARM_EVICTION_MAX_PAYBACK_TURNS,
+  );
+
+  // Prefix sum over [0 .. lastAssistantIndex] so each candidate suffix evaluates in O(1).
+  const prefixChars: number[] = [0];
+  for (let index = 0; index <= lastAssistantIndex; index++) {
+    prefixChars.push(prefixChars[index]! + (messageChars[index] ?? 0));
+  }
+  const cachedTotalChars = prefixChars[lastAssistantIndex + 1]!;
+
+  let suffixDeadChars = 0;
+  let bestStart = -1;
+  let bestDs = -1;
+  let bestDead = -1;
+  for (let c = candidates.length - 1; c >= 0; c--) {
+    const candidate = candidates[c]!;
+    suffixDeadChars += candidate.deadChars;
+    if (suffixDeadChars < minDeadChars) {
+      continue;
+    }
+    const earliest = candidate.index;
+    const rawCachedSuffix = cachedTotalChars - prefixChars[earliest]!;
+    const survivingCachedSuffix = Math.max(1, rawCachedSuffix - suffixDeadChars);
+    const ds = suffixDeadChars / survivingCachedSuffix;
+    if (ds < minDsRatio) {
+      continue;
+    }
+    if (ds > bestDs || (ds === bestDs && suffixDeadChars > bestDead)) {
+      bestDs = ds;
+      bestDead = suffixDeadChars;
+      bestStart = c;
+    }
+  }
+  if (bestStart < 0) {
+    return undefined;
+  }
+  return candidates.slice(bestStart).map((candidate) => candidate.index);
+}
+
 export function pruneExpiredCacheTtlToolResults(params: {
   messages: AgentMessage[];
   settings: CacheTtlPruningSettings;
@@ -182,8 +314,8 @@ export function pruneExpiredCacheTtlToolResults(params: {
   dropThinkingBlocksForEstimate: boolean;
   now: number;
   projectionState: ToolResultPromptProjectionState;
-  /** False replays existing projections only, when another owner (server clearing) prunes. */
   pruneNewRounds: boolean;
+  cacheWriteToReadRatio?: number;
   onPruned?: () => void;
 }): AgentMessage[] {
   const { settings, projectionState } = params;
@@ -206,19 +338,58 @@ export function pruneExpiredCacheTtlToolResults(params: {
       ? Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key })
       : message;
     if (key) {
-      // TTL gates new edits only: replay these bytes until their source leaves the session.
       recordToolResultPromptProjection(projectionState, key, replacement, mode);
       projectionState.frozen.add(key);
     }
     (next ??= messages.slice())[index] = replacement;
   };
-  if (
-    !params.pruneNewRounds ||
-    !params.lastCacheTouchAt ||
-    settings.ttlMs <= 0 ||
-    params.now - params.lastCacheTouchAt < settings.ttlMs
-  ) {
+  if (!params.pruneNewRounds || !params.lastCacheTouchAt || settings.ttlMs <= 0) {
     return unchanged;
+  }
+  const cacheIsWarm = params.now - params.lastCacheTouchAt < settings.ttlMs;
+  if (cacheIsWarm) {
+    if (
+      !settings.hardClear ||
+      !params.cacheWriteToReadRatio ||
+      !Number.isFinite(params.cacheWriteToReadRatio) ||
+      params.cacheWriteToReadRatio <= 1
+    ) {
+      return unchanged;
+    }
+    const estimate = params.dropThinkingBlocksForEstimate ? dropThinkingBlocks(messages) : messages;
+    const messageChars = estimate.map(cacheTtlMessageChars);
+    const evictIndices = selectWarmCacheBustCandidates({
+      messages,
+      rawMessages: params.messages,
+      messageChars,
+      settings,
+      projectionState,
+      projectionKeys: projection.keys,
+      cacheWriteToReadRatio: params.cacheWriteToReadRatio,
+    });
+    if (!evictIndices || evictIndices.length === 0) {
+      return unchanged;
+    }
+    for (const index of evictIndices) {
+      const message = (next ?? messages)[index];
+      if (message?.role !== "toolResult") {
+        continue;
+      }
+      const cleared = {
+        ...message,
+        content: freezeTrustedJsonSnapshot([
+          {
+            type: "text" as const,
+            text: formatHardClearCacheTtlText(settings.placeholder, params.messages[index]),
+          },
+        ]),
+      };
+      recordProjection(index, cleared, "hard");
+    }
+    if (next) {
+      params.onPruned?.();
+    }
+    return next ?? unchanged;
   }
   const cutoff =
     messages.flatMap((message, index) => (message.role === "assistant" ? [index] : [])).at(-3) ??
@@ -228,7 +399,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
     return unchanged;
   }
   const estimate = params.dropThinkingBlocksForEstimate ? dropThinkingBlocks(messages) : messages;
-  // Thinking removal preserves positions; reuse costs only within this pruning pass.
   const messageChars = estimate.map(cacheTtlMessageChars);
   let totalChars = messageChars.reduce((sum, chars) => sum + chars, 0);
   const charWindow = params.contextWindowTokens * 4;
@@ -254,7 +424,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
     if (previousMode === "soft") {
       continue;
     }
-    // Trim the canonical source, not the oversized projection, so a restart re-derives identical bytes.
     const source = params.messages[index];
     const projected = source?.role === "toolResult" ? softPruneCacheTtlToolResult(source) : source;
     if (projected && projected !== source && projected.role === "toolResult") {
@@ -279,7 +448,12 @@ export function pruneExpiredCacheTtlToolResults(params: {
       }
       const cleared = {
         ...message,
-        content: freezeTrustedJsonSnapshot([{ type: "text" as const, text: settings.placeholder }]),
+        content: freezeTrustedJsonSnapshot([
+          {
+            type: "text" as const,
+            text: formatHardClearCacheTtlText(settings.placeholder, params.messages[index]),
+          },
+        ]),
       };
       totalChars += cacheTtlMessageChars(cleared) - chars;
       recordProjection(index, cleared, "hard");
@@ -292,18 +466,12 @@ export function pruneExpiredCacheTtlToolResults(params: {
 }
 
 const RECOVERY_MIN_KEEP_CHARS = 0;
-const TOOL_RESULT_WARNING_DEDUPE_LIMIT = 1_024;
-export const toolResultWarningDedupe = {
-  sessionRecovery: createDedupeCache({ ttlMs: 0, maxSize: TOOL_RESULT_WARNING_DEDUPE_LIMIT }),
-};
-
 export type ToolResultTruncationOptions = {
   suffix?: (truncatedChars: number) => string;
   minKeepChars?: number;
   minimumRawWeight?: number;
 };
 
-/** Neutral omission notice; a spilled result names its file through its own suffix. */
 export function formatOmittedCharsNotice(omittedChars: number): string {
   return `[... ${Math.max(1, Math.floor(omittedChars))} chars omitted]`;
 }
@@ -349,7 +517,6 @@ function appendBoundedTruncationSuffix(params: {
   }
 }
 
-/** Keeps the head and the tail; the notice marks the omitted middle. */
 export function truncateToolResultText(
   text: string,
   maxChars: number,
@@ -361,7 +528,6 @@ export function truncateToolResultText(
   if (text.length <= maxChars && estimateToolResultTextChars(text, budgetOptions) <= maxChars) {
     return text;
   }
-  // The omitted count never exceeds the text length, so its notice never outgrows this one.
   const defaultSuffix = suffixFactory(text.length);
   const budget = Math.max(
     minKeepChars,
@@ -370,7 +536,6 @@ export function truncateToolResultText(
 
   if (budget > minKeepChars * 2) {
     const tailBudget = Math.floor(budget * 0.3);
-    // Four newlines frame the notice between head and tail, at the caller's weight.
     const headBudget = budget - tailBudget - estimateToolResultTextChars("\n\n\n\n", budgetOptions);
 
     if (headBudget > minKeepChars) {
@@ -426,7 +591,6 @@ export function resolveLiveToolResultAggregateMaxChars(params: {
   const contextWindowTokens = Number.isFinite(params.contextWindowTokens)
     ? Math.max(1, Math.floor(params.contextWindowTokens))
     : 1;
-  // Match the 0.5 safeguard/mid-turn pressure invariant so truncation cannot hide pressure.
   const contextShareChars = Math.floor(
     contextWindowTokens * 4 * AGGREGATE_TOOL_RESULT_CONTEXT_SHARE,
   );
@@ -436,7 +600,6 @@ export function resolveLiveToolResultAggregateMaxChars(params: {
   );
 }
 
-/** Bounds the text blocks of a tool result message or an executed tool result. */
 export function truncateToolResultMessage<T extends object>(
   msg: T,
   maxChars: number,
@@ -460,8 +623,6 @@ export function truncateToolResultMessage<T extends object>(
   const suffixFactory = options.suffix ?? DEFAULT_SUFFIX;
   const minKeepChars = resolveEffectiveMinKeepChars(maxChars, options, suffixFactory);
 
-  // A caller's raw-text safety floor changes cost, not which semantic blocks
-  // are short. Reserve their actual weighted cost before shrinking larger text.
   let smallBlockChars = 0;
   let largeBlockNoticeChars = 0;
   let totalNoticeChars = 0;
@@ -481,18 +642,16 @@ export function truncateToolResultMessage<T extends object>(
     totalNoticeChars += noticeChars;
     return { block, textChars, small, noticeChars };
   });
-  // Preserve short semantic blocks when larger ones can retain a complete truncation notice.
   const preserveSmallBlocks = smallBlockChars + largeBlockNoticeChars <= maxChars;
   const preservedChars = preserveSmallBlocks ? smallBlockChars : 0;
   const remainingBudget = Math.max(0, maxChars - preservedChars);
   const reducibleChars = totalTextChars - preservedChars;
   const reducibleNoticeChars = preserveSmallBlocks ? largeBlockNoticeChars : totalNoticeChars;
-  // Short records only: whole leading records beat a cut in every record.
   if (reducibleNoticeChars > remainingBudget || largeBlockNoticeChars === 0) {
     return {
       ...msg,
       content: keepToolResultTextPrefix(blocks, maxChars, suffixFactory, budgetOptions),
-    }; // Existing block shapes are retained; the only new block is text.
+    };
   }
   const distributableBudget = remainingBudget - reducibleNoticeChars;
   const newContent = blocks.map(({ block, textChars, small, noticeChars }) => {
@@ -544,9 +703,7 @@ type AggregateElisionMarkers = {
   truncationSuffix: (truncatedChars: number) => string;
 };
 
-function resolveAggregateElisionMarkers(
-  message: AgentMessage,
-): AggregateElisionMarkers | undefined {
+function resolveVisibleToolResultSpill(message: AgentMessage) {
   const spill = getToolResultSpillDetails(message);
   if (!spill) {
     return undefined;
@@ -554,7 +711,6 @@ function resolveAggregateElisionMarkers(
   const content = (message as { content?: unknown }).content;
   const footer = formatFullOutputFooter(spill.path);
   const escapedFooter = JSON.stringify(footer).slice(1, -1);
-  // Preserve only paths already visible in the original footer.
   if (
     !Array.isArray(content) ||
     !content.some(
@@ -565,8 +721,16 @@ function resolveAggregateElisionMarkers(
   ) {
     return undefined;
   }
-  // Publication owns this path. Preserve the disclosed pointer without probing the
-  // filesystem during prompt projection; a later read can report an expired artifact.
+  return spill;
+}
+
+function resolveAggregateElisionMarkers(
+  message: AgentMessage,
+): AggregateElisionMarkers | undefined {
+  const spill = resolveVisibleToolResultSpill(message);
+  if (!spill) {
+    return undefined;
+  }
   const kind = spill.truncated ? "partial" : "full";
   const count = spill.truncated
     ? ` (${spill.chars === undefined ? "capped content" : `first ${spill.chars} chars`})`
@@ -580,13 +744,13 @@ function resolveAggregateElisionMarkers(
   };
 }
 
-/** Projects bounded tool-result history without mutating the transcript. */
 export function truncateOversizedToolResultsInMessages(
   messages: AgentMessage[],
   contextWindowTokens: number,
   maxCharsOverride?: number,
   aggregateMaxCharsOverride?: number,
   projectionState?: ToolResultPromptProjectionState,
+  preview = false,
 ): {
   messages: AgentMessage[];
   truncatedCount: number;
@@ -611,7 +775,7 @@ export function truncateOversizedToolResultsInMessages(
     aggregateBudgetChars,
     protectTrailingToolResults: Boolean(projectionState),
   });
-  if (projectionState) {
+  if (projectionState && !preview) {
     for (const [index, originalMessage] of messages.entries()) {
       const projectedMessage = plan.messages[index];
       const projectionKey = projection?.keys[index];
@@ -622,7 +786,11 @@ export function truncateOversizedToolResultsInMessages(
           projectedMessage?.role === "toolResult" &&
           projectedMessage !== originalMessage
         ) {
-          recordToolResultPromptProjection(projectionState, projectionKey, projectedMessage);
+          plan.messages[index] = recordToolResultPromptProjection(
+            projectionState,
+            projectionKey,
+            projectedMessage,
+          );
         }
       }
     }
@@ -637,7 +805,7 @@ export function truncateOversizedToolResultsInMessages(
   };
 }
 
-function resolveToolResultBudgets(params: {
+export function resolveToolResultBudgets(params: {
   contextWindowTokens: number;
   maxCharsOverride?: number;
   aggregateMaxCharsOverride?: number;
@@ -660,7 +828,6 @@ function resolveToolResultBudgets(params: {
   };
 }
 
-/** Reads pruned keys from the active transcript branch, never from a sibling branch. */
 export function restoreCacheTtlToolResultProjections(
   projectionState: ToolResultPromptProjectionState,
   entries: readonly { type?: unknown; customType?: unknown; data?: unknown }[],
@@ -674,16 +841,14 @@ export function restoreCacheTtlToolResultProjections(
     projectionState.ambiguousBaseKeys.add(key);
   }
   for (const { key, sourceHash, texts } of checkpoint.snapshot.frozenToolResults) {
-    // A live attempt can be ahead of its last marker; never roll it back.
     if (projectionState.sourceHashByKey.has(key)) {
       continue;
     }
     projectionState.sourceHashByKey.set(key, sourceHash);
     projectionState.frozen.add(key);
     if (texts) {
-      projectionState.replacements.set(key, {
-        content: freezeTrustedJsonSnapshot(texts.map((text) => ({ type: "text" as const, text }))),
-      });
+      Object.freeze(texts);
+      projectionState.replacements.set(key, { texts });
     }
   }
   for (const { key, ...mark } of checkpoint.snapshot.prunedToolResults) {
@@ -693,7 +858,6 @@ export function restoreCacheTtlToolResultProjections(
   }
 }
 
-/** Drops projections whose source messages were removed or rewritten in canonical history. */
 export function reconcileToolResultPromptProjectionState(
   messages: AgentMessage[],
   projectionState: ToolResultPromptProjectionState,
@@ -757,17 +921,12 @@ export function projectToolResultMessages(params: {
             key ? params.projectionState.sourceHashByKey.get(key) : undefined,
           )
         : source;
-      // Dispatch retains frozen bytes; recovery follows a rejected provider prefix.
       aggregateEligible.push(params.recovering || !key || !frozen);
       return message;
     }),
   };
 }
 
-/**
- * Restored marker keys become replacements here, at the owner every replay path
- * uses, so the pruned bytes are sent whether or not cache-TTL pruning is still on.
- */
 function materializeRestoredCacheTtl(
   messages: AgentMessage[],
   keys: Array<string | undefined>,
@@ -788,7 +947,6 @@ function materializeRestoredCacheTtl(
       continue;
     }
     if (!exact && baseKey) {
-      // A key persisted before its tool id became ambiguous belongs to the earliest occurrence.
       state.restoredCacheTtl.delete(baseKey);
     }
     const projected =
@@ -804,7 +962,6 @@ function materializeRestoredCacheTtl(
       state.sourceHashByKey.set(key, hashToolResultText(message));
     }
   }
-  // Marks whose source left the branch (compaction, reset) are dropped with this pass.
   state.restoredCacheTtl.clear();
 }
 
@@ -820,7 +977,6 @@ function clearToolResultText(
   let remainingTextBudget = Math.max(0, Math.floor(maxTextChars));
   const spillMarkers = resolvedSpillMarkers ?? resolveAggregateElisionMarkers(message);
   if (spillMarkers) {
-    // Keep recoverable pointers; their ~130 chars are negligible against the 64k+ floor.
     remainingTextBudget = Math.max(
       remainingTextBudget,
       estimateToolResultTextChars(spillMarkers.compact),
@@ -850,7 +1006,7 @@ function clearToolResultText(
   } as AgentMessage;
 }
 
-function buildToolResultReplacementPlan(params: {
+export function buildToolResultReplacementPlan(params: {
   messages: AgentMessage[];
   aggregateEligible?: boolean[];
   maxChars: number;
@@ -858,7 +1014,6 @@ function buildToolResultReplacementPlan(params: {
   protectTrailingToolResults?: boolean;
   preserveSentToolResults?: boolean;
 }) {
-  // Plan on message positions; transcript entry IDs belong only to the rewrite boundary.
   const { textLengths, totalChars, largestChars } = getToolResultHistoryTextBudget(params.messages);
   if (largestChars <= params.maxChars && totalChars <= params.aggregateBudgetChars) {
     return {
@@ -878,8 +1033,6 @@ function buildToolResultReplacementPlan(params: {
   const trailingStart = params.protectTrailingToolResults
     ? lastAssistant + 1
     : params.messages.length;
-  // The latest assistant separates consumed results from the current tool batch.
-  // With no assistant boundary, do not assume orphan results are unsent.
   const eligibleStart = params.preserveSentToolResults
     ? lastAssistant < 0
       ? params.messages.length
@@ -948,7 +1101,6 @@ function buildToolResultReplacementPlan(params: {
   let remainingReduction = aggregatePressureExceeded
     ? remainingChars - params.aggregateBudgetChars
     : 0;
-  // Trim older results before clearing any. Frozen history and the unconsumed tail stay intact.
   for (const clear of [false, true]) {
     for (const candidate of aggregateCandidates) {
       if (remainingReduction <= 0) {
@@ -962,7 +1114,6 @@ function buildToolResultReplacementPlan(params: {
       }
       const spillMarkers = resolveAggregateElisionMarkers(candidate.source);
       const suffix = spillMarkers?.truncationSuffix ?? suffixFactory;
-      // A notice carries the omitted count; size it for the largest count it can show.
       const suffixChars = estimateToolResultTextChars(suffix(candidate.textLength));
       if (!clear && candidate.textLength <= suffixChars) {
         continue;
@@ -996,7 +1147,6 @@ function buildToolResultReplacementPlan(params: {
     }
   }
   const aggregateReducibleChars = candidates.reduce((sum, candidate) => {
-    // Both passes may replace one result; count its reduction from the per-result plan once.
     return aggregateIndices.has(candidate.index)
       ? sum + Math.max(0, candidate.aggregateTextLength - candidate.textLength)
       : sum;
@@ -1032,127 +1182,6 @@ export function estimateToolResultReductionPotential(params: {
     aggregateReducibleChars: plan.aggregateReducibleChars,
     maxReducibleChars,
   };
-}
-
-export async function truncateOversizedToolResultsInSessionManager(params: {
-  sessionManager: SessionManager;
-  contextWindowTokens: number;
-  maxCharsOverride?: number;
-  aggregateMaxCharsOverride?: number;
-  protectTrailingToolResults?: boolean;
-  preserveSentToolResults?: boolean;
-  projectionState?: ToolResultPromptProjectionState;
-  sessionFile?: string;
-  sessionId?: string;
-  sessionKey?: string;
-  agentId?: string;
-  storePath?: string;
-}): Promise<{ truncated: boolean; truncatedCount: number; reason?: string }> {
-  try {
-    const { sessionManager, contextWindowTokens } = params;
-    const contextEntries = Array.from(
-      iterateSessionContextEntries(sessionManager.getBranch()),
-      ({ entry }) => entry,
-    );
-
-    if (contextEntries.length === 0) {
-      return { truncated: false, truncatedCount: 0, reason: "empty session" };
-    }
-
-    const branch = contextEntries.filter((entry) => entry.type === "message");
-    const messages = branch.map((entry) => entry.message);
-    const projected = params.projectionState
-      ? projectToolResultMessages({
-          messages,
-          projectionState: params.projectionState,
-          recovering: true,
-        }).messages
-      : messages;
-    const { maxChars, aggregateBudgetChars } = resolveToolResultBudgets(params);
-    const plan = buildToolResultReplacementPlan({
-      ...params,
-      messages: projected,
-      maxChars,
-      aggregateBudgetChars,
-    });
-    const replacements = branch.flatMap((entry, index) => {
-      // Replaying an existing projection is not an authorized history edit.
-      if (params.preserveSentToolResults && !plan.changedIndices.has(index)) {
-        return [];
-      }
-      const message = plan.messages[index]!;
-      return entry.message === message || JSON.stringify(entry.message) === JSON.stringify(message)
-        ? []
-        : [{ entryId: entry.id, message }];
-    });
-    if (replacements.length === 0) {
-      return {
-        truncated: false,
-        truncatedCount: 0,
-        reason: "no oversized or aggregate tool results",
-      };
-    }
-    const rewriteResult = await rewriteTranscriptEntriesInSessionManager({
-      sessionManager,
-      replacements,
-    });
-    if (rewriteResult.changed && params.projectionState) {
-      // Recovery changed canonical bytes; keeping their former source would undo the next TTL edit.
-      reconcileToolResultPromptProjectionState(
-        sessionManager.buildSessionContext().messages,
-        params.projectionState,
-      );
-    }
-    const target =
-      sessionManager.getSessionTarget() ??
-      (params.sessionId && params.sessionKey && params.agentId && params.storePath
-        ? {
-            agentId: params.agentId,
-            sessionId: params.sessionId,
-            sessionKey: params.sessionKey,
-            storePath: params.storePath,
-          }
-        : undefined);
-    if (rewriteResult.changed && (params.sessionFile || target)) {
-      emitSessionTranscriptUpdate({
-        ...(params.sessionFile ? { sessionFile: params.sessionFile } : {}),
-        ...(target
-          ? { target }
-          : {
-              sessionKey: params.sessionKey,
-              ...(params.agentId ? { agentId: params.agentId } : {}),
-            }),
-      });
-    }
-
-    const sessionLogKey = params.sessionKey ?? params.sessionId ?? "unknown";
-    const message =
-      `[tool-result-truncation] Truncated ${rewriteResult.rewrittenEntries} tool result(s) in session ` +
-      `(contextWindow=${contextWindowTokens} maxChars=${maxChars} ` +
-      `aggregateBudgetChars=${aggregateBudgetChars} ` +
-      `oversized=${plan.oversizedReplacementCount} aggregate=${plan.aggregateReplacementCount}) ` +
-      `sessionKey=${sessionLogKey}`;
-    if (
-      plan.aggregateReplacementCount <= 0 ||
-      toolResultWarningDedupe.sessionRecovery.check(sessionLogKey)
-    ) {
-      log.info(message);
-    } else {
-      log.warn(
-        `${message}; aggregate tool-result pressure detected; consider /compact or /new if pressure persists`,
-      );
-    }
-
-    return {
-      truncated: rewriteResult.changed,
-      truncatedCount: rewriteResult.rewrittenEntries,
-      reason: rewriteResult.reason,
-    };
-  } catch (err) {
-    const errMsg = formatErrorMessage(err);
-    log.warn(`[tool-result-truncation] Failed to truncate: ${errMsg}`);
-    return { truncated: false, truncatedCount: 0, reason: errMsg };
-  }
 }
 
 export function sessionLikelyHasOversizedToolResults(params: {

@@ -21,28 +21,18 @@ import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { loadPluginRegistrySnapshotWithMetadata } from "./plugin-registry-snapshot.js";
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { mockLinuxMountInfo } from "./test-helpers/linux-mountinfo.js";
 import { writeManagedNpmPlugin } from "./test-helpers/managed-npm-plugin.js";
 import { writeRegistryPackagePlugin } from "./test-helpers/plugin-registry-snapshot.js";
 
-const tempDirs: string[] = [];
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-plugin-registry-snapshot", () => {
+  vi.restoreAllMocks();
+  clearPluginMetadataLifecycleCaches();
+});
 
 function writeJson(filePath: string, data: unknown) {
   fs.writeFileSync(filePath, JSON.stringify(data), "utf8");
-}
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
-});
-
-function makeTempDir() {
-  // Canonicalize: on macOS os.tmpdir() is a /var -> /private/var symlink, and
-  // production resolvers return realpaths. Comparing a raw mkdtemp path against
-  // a resolver result passes on Linux CI and fails on macOS.
-  return fs.realpathSync(makeTrackedTempDir("openclaw-plugin-registry-snapshot", tempDirs));
 }
 
 function createHermeticEnv(rootDir: string): NodeJS.ProcessEnv {
