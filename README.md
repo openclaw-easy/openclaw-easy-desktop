@@ -5,7 +5,7 @@
 <h1 align="center">OpenClaw Easy</h1>
 
 <p align="center">
-  <strong>The OpenClaw desktop app. Put an AI assistant on WhatsApp, Telegram, Discord and more —<br />without a terminal, a server, or a config file. Runs a local model for free, or your own API key.</strong>
+  <strong>The OpenClaw desktop app. Put an AI assistant on WhatsApp, Telegram, Discord and more —<br />without a terminal, a server, or a config file. Runs a local model for free, or uses an account or API key you already have.</strong>
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 ---
 
 <p align="center">
-  <img src="docs/images/screenshot-dashboard.png" alt="The OpenClaw Easy dashboard" width="820" />
+  <img src="docs/images/screenshot-dashboard.png" alt="The home page of OpenClaw Easy" width="820" />
 </p>
 
 ---
@@ -43,29 +43,32 @@ a model to your messaging apps. It is excellent, and it expects you to be comfor
 terminal, a config file and a long-running gateway process.
 
 **OpenClaw Easy** is that same engine wrapped in a desktop app. You install it like any other
-program, pick a model — a local one that runs on your machine, or a provider key you already have
-— scan a QR code, and your messaging apps have an AI assistant. The OpenClaw core ships inside the
-app; there is nothing else to install.
+program, choose an AI — a model that runs on your machine, or an account or key you already have —
+scan a QR code, and your messaging apps have an AI assistant. The OpenClaw core ships inside the
+app; you do not install it yourself.
 
-This repository is the source of that app, and it is the build you can read: no accounts, no
-subscription, no telemetry. See [What's in this repo](#whats-in-this-repo) for how it relates to
+This repository is the source of that app, and it is the build you can read: no account with us, no
+telemetry. See [What's in this repo](#whats-in-this-repo) for how it relates to
 the installers on the website.
 
 ## 60-second start
 
-1. **[Download](https://openclaw-easy.com)** the macOS `.dmg` / `.pkg` or the Windows `.exe`.
-2. **Open it** and press **Launch Assistant** on the dashboard.
-3. **Pick your AI** under *AI Configuration* — either a **local model** (the default; the app
-   installs Ollama for you and runs the model on your machine, no key and no bill) or **your own
-   API key** for Google, OpenAI, Venice AI or OpenRouter.
-4. **Connect a channel.** WhatsApp and WeChat pair by scanning a QR from your phone; Telegram,
-   Discord, Slack, Feishu and LINE take a bot token you paste in.
+1. **[Download](https://openclaw-easy.com)** the macOS `.dmg` / `.pkg` or the Windows `.exe`. On a
+   Mac you need macOS 13.5 or newer.
+2. **Open it.** The *Home* page leads you through the next steps.
+3. **Choose your AI** on the page *AI provider*: **an account you already have** (ChatGPT,
+   OpenRouter, Grok or GitHub Copilot), **your own API key**, or **a model on this computer** with
+   Ollama, with no key and no bill.
+4. **Start the assistant** and try it in the built-in chat.
+5. **Connect a chat app.** WhatsApp and WeChat pair by scanning a QR code with your phone; Telegram,
+   Discord, Slack, Feishu and LINE take values you copy from their developer pages.
 
-That's it. Message your own number and the assistant answers.
+If you link your own WhatsApp number, write to yourself and the assistant answers. A new bot answers
+only people you approve: send it a message, then approve yourself on the page *Who can write*.
 
-## Channels
+## Chat apps
 
-Set up from inside the app, no webhooks or servers:
+Set up from inside the app:
 
 <p>
   <img src="https://img.shields.io/badge/WhatsApp-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="WhatsApp" />
@@ -77,74 +80,87 @@ Set up from inside the app, no webhooks or servers:
   <img src="https://img.shields.io/badge/LINE-00C300?style=for-the-badge&logo=line&logoColor=white" alt="LINE" />
 </p>
 
-The bundled OpenClaw core supports many more channels than the app has a setup screen for. Those
+LINE is the only one that also needs a public web address for your computer.
+
+The bundled OpenClaw core supports many more chat apps than the app has a setup page for. Those
 are reachable by editing `~/.openclaw/openclaw.json` directly — see the
 [OpenClaw docs](https://docs.openclaw.ai).
 
 ## AI models
 
-Two ways to run, chosen in *AI Configuration*.
+Three ways, chosen on the page *AI provider*. The app selects none of them for you.
 
-### Local — free, offline, no key
+### On this computer — free, no key
 
-The default. The app checks for [Ollama](https://ollama.com), offers to install the official app
-if it is missing, and manages models for you from the dashboard. `llama3.2:3b` is the starting
-default; Llama 3.x, Mistral, Phi, Gemma, Qwen and DeepSeek builds all work. Nothing leaves your
-machine, and there is nothing to pay.
+The app uses [Ollama](https://ollama.com). If it is missing, the page *Local models* opens Ollama's
+download page and notices when the installation is done. It then suggests Qwen and Gemma models that
+fit the memory of your computer and downloads the one you choose. You can also type the name of any
+other model from ollama.com; take one marked "tools", or the assistant can only talk.
 
-### Bring your own key
+### An account you already have
 
-Use an account you already have. You pay the provider directly — this build has no billing of its
-own and takes no cut.
+Sign in with ChatGPT, OpenRouter, Grok (xAI) or GitHub Copilot in your browser. You need no key.
+
+### Your own API key
+
+You pay the provider directly.
 
 | Provider | Models you can pick |
 | --- | --- |
-| **Google** | Gemini 3.5 Flash, 3.1 Pro, 3.1 Flash Lite |
-| **OpenAI** | GPT-5.5 Pro / 5.5 / 5.4 / 5.4 Mini, GPT-5.3 Codex, o4-mini |
-| **Venice AI** | GLM 5.2 / 5.1 / 5, Qwen 3.7 Plus, DeepSeek V4 Pro & Flash, Grok 4.3, Kimi K2.7 Code, and more |
-| **OpenRouter** | Claude Opus 4.8 / Sonnet 4.6 / Fable 5 / Haiku 4.5, GPT-5.x, Gemini 3.x, Grok 4.3, DeepSeek V4 Pro, Qwen 3.7 Max |
+| **Google** | Gemini 3.8 Flash, Gemini Carbon, Gemini Neon, Gemini Helium, Gemini 3.5 Flash-Lite |
+| **OpenAI** | GPT-6.2 Sol, GPT-6.3 Astra, GPT-6.1 Terra, GPT-6 Luna |
+| **OpenRouter** | Claude Opus 5.6 / Sonnet 5.6 / Haiku 5.5 / Fable 5.2, GPT-6, Gemini, Grok 4.7, DeepSeek V4.1 Flash, Qwen4 Max, Kimi K3.1 Pro, GLM 5.4, Mistral Large 4 |
+| **xAI** | Grok 4.7, Grok 4.3 |
+| **Venice AI** | GLM 5.2, Grok 4.5, Qwen 3.7 Plus and Max, Claude Opus 5, GPT-5.6 Sol, Kimi K2.6, Gemma 4 31B, and more |
 
-**Claude, Grok and DeepSeek reach you through OpenRouter** — one key, every model above.
+The lists are in [`providerModels.ts`](apps/desktop/src/shared/providerModels.ts). You can also type
+the name of another model. A direct Anthropic key is not offered; Claude is available through
+OpenRouter.
 
 ## What you get
 
 | | | |
 |---|---|---|
 | :zap: | **No setup** | No terminal, no config file, no separate OpenClaw install. The engine is bundled. |
-| :house: | **Local models** | Run Llama, Mistral, Phi or Qwen on your own machine via Ollama — free, offline, no API key. |
+| :house: | **Local models** | Run Qwen, Gemma and others on your own machine with Ollama — free, no API key. |
 | :iphone: | **WhatsApp by QR** | Scan once from your phone. No bot token, no webhook, no public URL. |
-| :robot: | **Multiple agents** | Create agents with their own models and route channels to them. |
+| :bust_in_silhouette: | **Who can write** | New bots answer only people you approve. |
+| :robot: | **Multiple agents** | Create agents with their own models and choose which chats they answer. |
 | :jigsaw: | **Skills & plugins** | Browse and install skills from ClawHub inside the app. |
-| :alarm_clock: | **Cron jobs** | Schedule recurring AI tasks. |
-| :shield: | **Tools & permissions** | Decide exactly which tools your assistant may use. |
-| :speech_balloon: | **Built-in chat** | Talk to your assistant in the app, without any channel. |
-| :microphone: | **Voice input** | Speech-to-text locally with Whisper, or via OpenAI / Google. |
+| :alarm_clock: | **Automations** | Let the assistant do things on a schedule. |
+| :brain: | **Memory** | Read, search, change and delete what the assistant remembers. |
+| :electric_plug: | **Connected apps** | Notion, Todoist, Airtable, Jira and Confluence, Linear, monday.com. |
+| :shield: | **Permissions** | Decide what the assistant may do on your computer. |
+| :speech_balloon: | **Built-in chat** | Talk to your assistant in the app, without any chat app. |
+| :microphone: | **Voice input** | Speech to text on your computer with Whisper, or with OpenAI or Google. |
 | :globe_with_meridians: | **6 languages** | English, Deutsch, Español, 日本語, Português, 中文. |
-| :stethoscope: | **Doctor** | Diagnoses and repairs a broken config from the dashboard. |
+| :stethoscope: | **Doctor** | Checks your setup and repairs what is broken. |
 
 ## Privacy
 
 This is the part worth being precise about, so here is exactly what the app does and does not do.
 
-- **No account.** There is no sign-up and no login. Nothing identifies you to us.
+- **No account with us.** There is no sign-up. Nothing identifies you to us.
 - **No telemetry.** [`telemetry-manager.ts`](apps/desktop/src/main/managers/telemetry-manager.ts)
   is a no-op in this build — the collection code is not disabled by a flag, it is absent.
 - **Your keys stay local.** Configuration lives in `~/.openclaw/` and `~/.openclaw-easy/` on your
   own machine.
-- **On a local model, your conversations never leave the machine at all.** That is the default
-  mode, and it is the reason it is the default.
-- **On a hosted model, they go to the provider you chose and nowhere else.** There is no server
-  of ours in the path.
-- **The only other outbound call** is a check against this repository's GitHub Releases for a
-  newer version. It is a notification — it tells you a version exists and opens the download
-  page; it does not install anything behind your back, and you can switch it off in Settings.
+- **With a model on this computer, your conversations are not sent to an AI provider**, unless you
+  gave the app a key or an account that it also uses for something else, such as a backup model,
+  speech or searching the memory. What you write in a chat app still goes through that chat app.
+- **With any other model, they go to the provider you chose.** There is no server of ours in the
+  path.
+- **Updates are your decision.** The app asks this repository's GitHub Releases for a newer version.
+  It downloads and installs one only when you say so, and you can switch the automatic check off in
+  *Settings*.
+- **Other connections come from what you use.** Examples are the first start, which downloads the
+  packages OpenClaw needs, and the pages for skills, plugins, connected apps and chat apps.
 
 ## What's in this repo
 
 ```
 openclaw-easy-desktop/
 ├── apps/desktop/        # the Electron app — main, preload, React renderer
-├── packages/shared/     # shared TypeScript types
 ├── openclaw/            # the OpenClaw core, vendored (MIT, OpenClaw Foundation)
 └── docs/                # architecture notes and images
 ```
@@ -157,15 +173,15 @@ belong upstream, not here — a patch to `openclaw/` is overwritten by the next 
 
 **Installers come from elsewhere.** This repo builds and tests the app, but the release
 pipeline that publishes to [openclaw-easy.com](https://openclaw-easy.com) lives in a private
-repository, along with the optional hosted-AI tier. That tier is why a few surfaces here are
-thinner than in the downloadable build: this is the bring-your-own-key app, complete and working,
-with the commercial parts removed rather than stubbed.
+repository, along with an optional hosted-AI offer. The parts of the app that belong to that offer are left out
+here.
 
 Architecture in more depth: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ## Build from source
 
-Requires **Node 22.22.3+, 24.15+ or 25.9+** (Node 23 is not supported) and **pnpm 12**.
+Requires **Node 24.16 or newer in the 24 series, or 26.1 and newer** (Node 25 is not supported) and
+**pnpm 12**.
 
 ```bash
 git clone https://github.com/openclaw-easy/openclaw-easy-desktop.git
@@ -178,10 +194,9 @@ pnpm dev         # launch the app in development mode
 Other commands, all from the repo root:
 
 ```bash
-pnpm build       # build the shared package and the desktop app
-pnpm test        # run the unit suite (575 tests) once and exit
+pnpm build       # build the desktop app
+pnpm test        # run the unit suite (1,322 tests) once and exit
 pnpm test:e2e    # Playwright end-to-end suite
-pnpm lint        # lint the app and shared package
 pnpm package     # build a macOS installer into apps/desktop/dist-installers/
 ```
 
@@ -195,14 +210,15 @@ first launch. Set your own signing identity there if you need signed builds.
 
 > **One known rough edge:** `pnpm build` *inside* `openclaw/` does not work in this layout. The
 > vendored core resolves its UI dependencies against its own directory, while pnpm hoists them to
-> the repository root, so the core's bundle step cannot find them. It does not affect the app —
-> the desktop build and the test suite do not need it — but do not be surprised by it. Building
-> the core is not a step in any workflow here.
+> the repository root, so the core's bundle step cannot find them. The desktop build and the unit
+> tests do not need it: `pnpm build` builds only the core's web page, the *Advanced dashboard*, and
+> CI does no more than that. But `pnpm dev` can start an assistant only if `openclaw` is installed
+> on your computer, or if you have a built `openclaw/dist/` from elsewhere.
 
 ## Tech stack
 
 <p>
-  <img src="https://img.shields.io/badge/Electron_33-9feaf9?style=flat-square&logo=electron&logoColor=black" alt="Electron" />
+  <img src="https://img.shields.io/badge/Electron_45-9feaf9?style=flat-square&logo=electron&logoColor=black" alt="Electron" />
   <img src="https://img.shields.io/badge/React_18-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React" />
   <img src="https://img.shields.io/badge/TypeScript_5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Tailwind_3-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS" />

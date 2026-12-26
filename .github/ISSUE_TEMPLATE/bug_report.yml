@@ -16,7 +16,7 @@ body:
     attributes:
       label: What happened?
       description: What you did, and what the app did instead of what you expected.
-      placeholder: I pressed Launch Assistant and the status stayed on "starting" forever.
+      placeholder: I pressed Start assistant and the page said "Your assistant is starting" forever.
     validations:
       required: true
 
@@ -26,7 +26,7 @@ body:
       label: Steps to reproduce
       placeholder: |
         1. Open the app
-        2. Go to AI Configuration
+        2. Go to AI provider
         3. ...
     validations:
       required: true
@@ -35,8 +35,8 @@ body:
     id: version
     attributes:
       label: App version
-      description: Settings → the version is shown at the bottom.
-      placeholder: 2026.9.1
+      description: The page Settings shows it under Version.
+      placeholder: 2026.12.26
     validations:
       required: true
 
@@ -56,13 +56,15 @@ body:
   - type: dropdown
     id: model-mode
     attributes:
-      label: Which AI mode were you using?
+      label: Which AI were you using?
       options:
-        - Local model (Ollama)
-        - Google
-        - OpenAI
-        - Venice AI
-        - OpenRouter
+        - Model on this computer (Ollama)
+        - Account (ChatGPT, OpenRouter, Grok or GitHub Copilot)
+        - Own key (Google)
+        - Own key (OpenAI)
+        - Own key (OpenRouter)
+        - Own key (xAI)
+        - Own key (Venice AI)
         - Not relevant / not set up yet
     validations:
       required: true
@@ -70,7 +72,7 @@ body:
   - type: input
     id: channel
     attributes:
-      label: Which channel, if any?
+      label: Which chat app, if any?
       placeholder: WhatsApp
 
   - type: textarea

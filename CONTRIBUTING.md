@@ -11,12 +11,13 @@ what breaks is platform-specific and invisible from one machine.
 - **Improve the docs.** Including [the architecture notes](docs/ARCHITECTURE.md) — if something
   there was wrong or missing when you needed it, say so.
 - **Translate.** The UI ships in six languages under
-  `apps/desktop/src/renderer/i18n/locales/`. Adding a locale is a single JSON file.
+  `apps/desktop/src/renderer/i18n/locales/`. A new language is one JSON file plus its code in
+  `src/shared/languages.ts` and `src/renderer/i18n/index.ts`.
 
 ## Setup
 
-You need **Node 22.22.3+, 24.15+ or 25.9+** — note that Node 23 is explicitly *not* supported —
-and **pnpm 12**.
+You need **Node 24.16 or newer in the 24 series, or 26.1 and newer** — note that Node 25 is *not*
+supported — and **pnpm 12**.
 
 ```bash
 git clone https://github.com/openclaw-easy/openclaw-easy-desktop.git
@@ -35,11 +36,9 @@ Run these from the repo root.
 | | |
 | --- | --- |
 | `pnpm dev` | Launch the app with hot reload |
-| `pnpm build` | Build the shared package and the desktop app |
+| `pnpm build` | Build the desktop app |
 | `pnpm test` | Run the unit suite once and exit |
 | `pnpm test:e2e` | Playwright end-to-end suite (needs `pnpm build` first) |
-| `pnpm lint` | Lint the app and the shared package |
-| `pnpm format` | Prettier over both |
 | `pnpm package` | Build a macOS installer |
 
 For a watch-mode test run while you work: `pnpm --filter ./apps/desktop test:watch`.
@@ -50,7 +49,7 @@ For a watch-mode test run while you work: `pnpm --filter ./apps/desktop test:wat
 apps/desktop/src/main/       Electron main — privileged: spawning, config, credentials
 apps/desktop/src/preload/    the IPC bridge between main and renderer
 apps/desktop/src/renderer/   React UI (Zustand stores, Tailwind)
-packages/shared/             types shared between the two
+apps/desktop/src/shared/     types and rules that both sides use
 openclaw/                    the vendored OpenClaw core — see below
 ```
 
@@ -69,7 +68,7 @@ change there.
 1. Branch off `main`.
 2. Make the change, and add a test if you fixed a bug — a test that fails before your fix and
    passes after is the most useful thing in the PR.
-3. Check it: `pnpm build && pnpm test && pnpm lint`.
+3. Check it: `pnpm build && pnpm test`.
 4. Open the PR and say what broke, why this fixes it, and how you verified it. Screenshots for
    anything visual.
 
@@ -89,8 +88,9 @@ Two things that keep a PR moving:
 - **TypeScript, strict.** Avoid `any`; prefer real types, `unknown`, or a narrow adapter at the
   boundary.
 - **Early returns** over deep nesting.
-- **Match the file you are in.** Naming and comment density should look like its neighbours.
-- Prettier and ESLint decide formatting; run `pnpm format` and `pnpm lint` before pushing.
+- **Match the file you are in.** Formatting, naming and comment density should look like its
+  neighbours. Change only the lines you need: there is no shared Prettier or ESLint setup yet, and a
+  formatter with its own defaults rewrites whole files.
 
 ## Reporting a bug well
 
@@ -98,10 +98,11 @@ The [bug template](.github/ISSUE_TEMPLATE/bug_report.yml) asks for these, and th
 report actionable:
 
 - OS and version, and whether the app is Apple Silicon or Intel
-- App version — **Settings → About**
+- App version — **Settings → Version**
 - Exact steps, and what you expected instead of what happened
 - Whether it worked in an earlier version
-- Any error text from **Settings → Logs**, with your API keys removed
+- Any error text from the page **Activity** (filter *Problems*), with your API keys removed. The page
+  **Doctor** can also create a support file, without messages or passwords
 
 ## Security
 

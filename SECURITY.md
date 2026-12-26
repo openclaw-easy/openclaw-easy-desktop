@@ -20,8 +20,7 @@ notes unless you would rather we didn't.
 
 ## Scope
 
-This repository is the desktop app: `apps/desktop/`, `packages/shared/`, and the packaging
-configuration.
+This repository is the desktop app: `apps/desktop/` and the packaging configuration.
 
 **The vendored core under `openclaw/` is not ours.** It is a copy of
 [openclaw/openclaw](https://github.com/openclaw/openclaw); vulnerabilities in it should go to
