@@ -1,5 +1,6 @@
 /**
- * Agent runtime / harness configuration helpers.
+ * Cleans up the agent runtimes that older versions of this app wrote. The app
+ * no longer chooses one: the Gateway picks a runtime that works.
  *
  * Upstream openclaw's zod schema (2026.6+) places per-agent harness pinning
  * under `agents.list.*.models.*.agentRuntime` — keyed by the model ref the
@@ -10,19 +11,14 @@
  *
  *   agents.list.0: Unrecognized key: "agentRuntime"
  *
- * This module owns:
- *   - {@link setAgentRuntime}     — the only place that writes the canonical location
- *   - {@link getAgentRuntime}     — reads the canonical location, falls back to legacy
- *   - {@link migrateLegacyAgentRuntime} — one-shot idempotent migration that moves
- *                                   any legacy top-level field into the per-model slot
- *
- * All three are pure — no IO. Callers own the IO around them.
+ * Both functions are pure — no IO. Callers own the IO around them.
  */
 
 export type AgentEntry = Record<string, any>;
 export type OpenClawConfig = Record<string, any>;
 
 import { listAgents, ensureAgent } from "./agent-roster";
+import { getPrimaryModel, splitModelRef } from "../../shared/modelRef";
 
 export interface AgentRuntimeMigrationResult {
   /** True iff the config was structurally modified. */
@@ -38,7 +34,7 @@ export interface AgentRuntimeMigrationResult {
  * Idempotent — no-op when the slot already holds the same id.
  * Initializes intermediate `models` / `models[modelRef]` objects on demand.
  */
-export function setAgentRuntime(
+function setAgentRuntime(
   entry: AgentEntry,
   modelRef: string,
   harnessId: string,
@@ -57,18 +53,28 @@ export function setAgentRuntime(
 }
 
 /**
- * Read the canonical agent-runtime pin for `modelRef`. Falls back to the
- * legacy top-level `entry.agentRuntime.id` so in-flight reads against a
- * not-yet-migrated config still surface the right harness.
+ * Removes the runtimes older versions of this app set for every agent. Codex
+ * cannot run anything but OpenAI's own models, and is not part of our app.
+ * `pi` on an own OpenAI key stays: it was set where Codex would have refused
+ * the agent's command rules. Run it once, so that a runtime the user sets
+ * afterwards stays. Returns whether anything changed.
  */
-export function getAgentRuntime(
-  entry: AgentEntry,
-  modelRef: string,
-): string | undefined {
-  const canonical = entry?.models?.[modelRef]?.agentRuntime?.id;
-  if (typeof canonical === "string" && canonical.length > 0) return canonical;
-  const legacy = entry?.agentRuntime?.id;
-  return typeof legacy === "string" && legacy.length > 0 ? legacy : undefined;
+export function removeOldRuntimes(config: OpenClawConfig): boolean {
+  let changed = false;
+  for (const { id } of listAgents(config)) {
+    const agent = ensureAgent(config, id);
+    const before = Object.keys(agent.models ?? {}).length;
+    for (const [ref, slot] of Object.entries<any>(agent.models ?? {})) {
+      const runtime = slot?.agentRuntime?.id;
+      const neededForCommandRules = splitModelRef(ref)?.provider === "openai";
+      if (runtime !== "codex" && (runtime !== "pi" || neededForCommandRules)) continue;
+      delete slot.agentRuntime;
+      if (Object.keys(slot).length === 0) delete agent.models[ref];
+      changed = true;
+    }
+    if (before > 0 && Object.keys(agent.models).length === 0) delete agent.models;
+  }
+  return changed;
 }
 
 /**
@@ -101,11 +107,7 @@ export function migrateLegacyAgentRuntime(
     return { id, entry: live };
   });
 
-  const defaultsPrimary: unknown = config?.agents?.defaults?.model?.primary;
-  const fallbackPrimary =
-    typeof defaultsPrimary === "string" && defaultsPrimary.length > 0
-      ? defaultsPrimary
-      : undefined;
+  const fallbackPrimary = getPrimaryModel(config?.agents?.defaults);
 
   for (const { id: entryId, entry } of list) {
     if (!entry || typeof entry !== "object") continue;
@@ -125,7 +127,7 @@ export function migrateLegacyAgentRuntime(
     }
 
     const modelRef: string | undefined =
-      typeof entry?.model?.primary === "string" ? entry.model.primary : fallbackPrimary;
+      getPrimaryModel(entry) ?? fallbackPrimary;
 
     if (modelRef) {
       setAgentRuntime(entry, modelRef, legacy);

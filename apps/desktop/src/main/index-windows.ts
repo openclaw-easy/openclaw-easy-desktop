@@ -6,9 +6,8 @@
  */
 
 import { ipcMain, shell } from 'electron'
-import type { BrowserWindow } from 'electron'
 
-export function registerWindowsHandlers(getMainWindow: () => BrowserWindow | null): void {
+export function registerWindowsHandlers(): void {
   // ── Permissions ───────────────────────────────────────────────────────────
   // Windows does not use Electron's systemPreferences API.
   // Permission state is read in the renderer via the Web Permissions API (navigator.permissions).
@@ -33,24 +32,4 @@ export function registerWindowsHandlers(getMainWindow: () => BrowserWindow | nul
     if (url) { await shell.openExternal(url); return true }
     return false
   })
-
-  // ── Window controls (frameless window) ───────────────────────────────────
-  ipcMain.handle('window:minimize', () => {
-    getMainWindow()?.minimize()
-  })
-
-  ipcMain.handle('window:maximize', () => {
-    const win = getMainWindow()
-    if (!win) return
-    if (win.isMaximized()) {
-      win.unmaximize()
-    } else {
-      win.maximize()
-    }
-  })
-
-  ipcMain.handle('window:close', () => {
-    getMainWindow()?.close()
-  })
-
 }

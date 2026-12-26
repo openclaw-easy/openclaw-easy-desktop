@@ -1,5 +1,6 @@
 import * as path from 'path'
 import { existsSync, readFileSync, unlinkSync, openSync, closeSync, mkdirSync } from 'fs'
+import { commandForLog } from './command-log'
 import { spawn } from 'child_process'
 import { tmpdir } from 'os'
 import { OpenClawEnvironment } from '../openclaw-environment'
@@ -34,7 +35,7 @@ function logSpawnDiagnostics(tag: string, runtime: string, openclawPath: string,
   // IS the entry point there, so existence-checking it reports a phantom
   // failure on a perfectly healthy spawn. Mirrors channel-manager.ts.
   const openclawOk = !path.isAbsolute(openclawPath) || existsSync(openclawPath)
-  console.log(`[${tag}] spawn: args=[${args.join(' ')}]`)
+  console.log(`[${tag}] spawn: ${commandForLog(args)}`)
   if (!runtimeOk) console.error(`[${tag}] *** MISSING runtime binary: ${runtime} ***`)
   if (!openclawOk) console.error(`[${tag}] *** MISSING openclaw entry point: ${openclawPath} ***`)
 }
@@ -102,19 +103,8 @@ export class OpenClawCommandExecutor {
     return this.detectionPromise
   }
 
-  async executeCommand(
-    args: string[],
-    timeoutMs: number = 10000,
-    opts?: {
-      /**
-       * Piped to the child's stdin, then stdin is closed. Used for CLI
-       * commands that read a secret from stdin (models auth paste-token /
-       * paste-api-key) so the secret never appears in argv or spawn logs.
-       */
-      stdinData?: string
-    },
-  ): Promise<string | null> {
-    const stdinData = opts?.stdinData
+  /** The program, arguments and environment that run an OpenClaw command. */
+  private async resolveSpawn(args: string[]) {
     const { app } = await import('electron')
     const isWindows = process.platform === 'win32'
     const home = process.env.HOME || process.env.USERPROFILE || ''
@@ -195,6 +185,36 @@ export class OpenClawCommandExecutor {
 
     // Always log spawn diagnostics so production issues can be root-caused from logs.
     logSpawnDiagnostics('OpenClawCommandExecutor', runtime, openclawPath || '(system binary)', args)
+    return { runtime, spawnArgs, enhancedEnv, cwd }
+  }
+
+  /** Runs a command that asks questions, in a terminal wide enough for the rows of a QR code. */
+  async openTerminal(args: string[]) {
+    const { runtime, spawnArgs, enhancedEnv, cwd } = await this.resolveSpawn(args)
+    const { spawn: spawnTerminal } = await import('node-pty')
+    return spawnTerminal(runtime, spawnArgs, {
+      name: 'xterm-256color',
+      cols: 120,
+      rows: 40,
+      cwd,
+      env: enhancedEnv as Record<string, string>,
+    })
+  }
+
+  async executeCommand(
+    args: string[],
+    timeoutMs: number = 10000,
+    opts?: {
+      /**
+       * Piped to the child's stdin, then stdin is closed. Used for CLI
+       * commands that read a secret from stdin (models auth paste-token /
+       * paste-api-key) so the secret never appears in argv or spawn logs.
+       */
+      stdinData?: string
+    },
+  ): Promise<string | null> {
+    const stdinData = opts?.stdinData
+    const { runtime, spawnArgs, enhancedEnv, cwd } = await this.resolveSpawn(args)
 
     // For JSON commands, write stdout directly to a temp file via fd to avoid
     // pipe-buffering race conditions in Electron when output exceeds ~8KB.
@@ -287,7 +307,7 @@ export class OpenClawCommandExecutor {
           try { closeSync(fd) } catch {}
           try { unlinkSync(tempFile) } catch {}
           if (err.code === 'ETIMEDOUT') {
-            reject(new Error(`OpenClaw command timed out after ${timeoutMs}ms: ${args.join(' ')}`))
+            reject(new Error(`OpenClaw command timed out after ${timeoutMs}ms: ${commandForLog(args)}`))
           } else {
             reject(new Error(`OpenClaw spawn error: ${err.message}`))
           }
@@ -351,7 +371,7 @@ export class OpenClawCommandExecutor {
 
       child.on('error', (err: any) => {
         if (err.code === 'ETIMEDOUT') {
-          reject(new Error(`OpenClaw command timed out after ${timeoutMs}ms: ${args.join(' ')}`))
+          reject(new Error(`OpenClaw command timed out after ${timeoutMs}ms: ${commandForLog(args)}`))
         } else {
           reject(new Error(`OpenClaw spawn error: ${err.message}`))
         }

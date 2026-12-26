@@ -1,59 +1,29 @@
-import { test, expect } from "@playwright/test";
-import { launchDesktop, waitForDashboard, goToSection, startAssistant } from "./fixtures";
-
-// Tier 3b — Chat. ChatSection mounts a provider picker + message input +
-// streamed reply view. Tests cover:
-//   - Chat section navigation + composer renders (no API needed)
-//   - Send + receive via local Ollama (skipped if OPENCLAW_E2E_OLLAMA unset)
-//   - Send + receive via BYOK provider (skipped without test key)
+import { ASSISTANT_START_MS, connectedChat, expect, goToSection, startAssistant } from "./fixtures";
+import { ANSWER, saveOwnKey, test } from "./stand-in-ai";
 
 test.describe("Chat", () => {
-  test("Chat section renders composer and message area", async () => {
-    const ctx = await launchDesktop();
-    try {
-      await waitForDashboard(ctx.page);
+  test("sends a message, shows the answer and remembers both", async ({ desktop: { page } }) => {
+    test.setTimeout(ASSISTANT_START_MS + 180_000);
+    await saveOwnKey(page);
+    await startAssistant(page);
 
-      await goToSection(ctx.page, "Chat");
+    await goToSection(page, "Chat");
+    const message = connectedChat(page);
+    await expect(message).toBeVisible({ timeout: 60_000 });
+    await message.fill("Hello, are you there?");
+    await message.press("Enter");
+    await expect(message).toHaveValue("");
+    await expect(page.getByText("Hello, are you there?")).toBeVisible();
+    await expect(page.getByText(ANSWER)).toBeVisible({ timeout: 90_000 });
 
-      // Composer: an input or textarea where the user types.
-      const composer = ctx.page.locator(
-        'textarea, input[placeholder*="message" i], input[placeholder*="ask" i], [contenteditable="true"]',
-      );
-      await expect(composer.first()).toBeVisible({ timeout: 10_000 });
-    } finally {
-      await ctx.dispose();
-    }
-  });
+    await page.reload();
+    await goToSection(page, "Chat");
+    await expect(page.getByText("Hello, are you there?")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText(ANSWER)).toBeVisible();
 
-  test("Send a message to local Ollama and receive a streamed reply", async () => {
-    test.skip(!process.env.OPENCLAW_E2E_OLLAMA, "Needs OPENCLAW_E2E_OLLAMA=1 + a pulled Ollama model");
-
-    const ctx = await launchDesktop();
-    try {
-      await waitForDashboard(ctx.page);
-      await startAssistant(ctx.page);
-      await goToSection(ctx.page, "Chat");
-
-      const composer = ctx.page
-        .locator(
-          'textarea, input[placeholder*="message" i], input[placeholder*="ask" i], [contenteditable="true"]',
-        )
-        .first();
-      await composer.click();
-      await composer.fill("Reply with exactly the word OK and nothing else.");
-
-      // Submit via Enter (most chat composers).
-      await composer.press("Enter");
-
-      // Stream-in usually takes 2-15s on local Ollama for a 1-token reply.
-      // We don't assert exact text — just that some non-trivial assistant
-      // response appears.
-      await ctx.page.waitForFunction(
-        () => /OK\b/i.test(document.body.textContent || ""),
-        { timeout: 60_000 },
-      );
-    } finally {
-      await ctx.dispose();
-    }
+    await goToSection(page, "Activity");
+    await expect(page.getByText("Answered a message").first()).toBeVisible();
+    await goToSection(page, "Conversations");
+    await expect(page.getByRole("main").getByText("Main conversation")).toBeVisible();
   });
 });

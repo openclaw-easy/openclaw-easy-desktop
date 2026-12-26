@@ -2,26 +2,33 @@ import { app } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import * as os from 'os'
+import { LANGUAGE_CODES } from '../../shared/languages'
+import { replaceFile } from './private-files'
 
 export interface AppSettings {
   startOnBoot: boolean
   minimizeToTray: boolean
   autoUpdate: boolean
-  telemetry: boolean
   language: string
   version?: string
   lastUpdated?: string
   /** Last app version whose "What's new" dialog the user has seen. */
   lastSeenWhatsNewVersion?: string
+  /** The assistant was on when the app closed, so the next start of the app turns it on again. */
+  resumeAssistant?: boolean
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
   startOnBoot: false,
   minimizeToTray: true,
   autoUpdate: true,
-  telemetry: false,
   language: 'en',
   version: '1.0.0'
+}
+
+function firstLanguage(preferred: string[]): string {
+  const codes = preferred.map((language) => language.split('-')[0])
+  return codes.find((code) => (LANGUAGE_CODES as readonly string[]).includes(code)) ?? DEFAULT_SETTINGS.language
 }
 
 export class SettingsManager {
@@ -29,59 +36,38 @@ export class SettingsManager {
   private settings: AppSettings | null = null
   private cachedMinimizeToTray: boolean | null = null
 
-  constructor() {
-    const openclawDir = path.join(os.homedir(), '.openclaw')
+  constructor(
+    homeDir = os.homedir(),
+    private readonly systemLanguages = () => app.getPreferredSystemLanguages(),
+  ) {
+    const openclawDir = path.join(homeDir, '.openclaw')
     this.settingsPath = path.join(openclawDir, 'desktop-settings.json')
   }
 
-  async ensureSettingsDir(): Promise<void> {
-    const dir = path.dirname(this.settingsPath)
-    try {
-      await fs.mkdir(dir, { recursive: true })
-    } catch (error) {
-      console.error('[SettingsManager] Failed to create settings directory:', error)
-    }
-  }
-
   async getSettings(): Promise<AppSettings> {
-    if (this.settings) {
-      return this.settings
-    }
+    if (this.settings) return this.settings
 
+    let content: string | null = null
     try {
-      await this.ensureSettingsDir()
-      const data = await fs.readFile(this.settingsPath, 'utf-8')
-      this.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(data) }
-      this.cachedMinimizeToTray = this.settings.minimizeToTray
-      return this.settings
-    } catch (error) {
-      // File doesn't exist or is invalid, use defaults
-      console.log('[SettingsManager] Using default settings')
-      this.settings = { ...DEFAULT_SETTINGS }
-      this.cachedMinimizeToTray = this.settings.minimizeToTray
-      await this.saveSettings()
-      return this.settings
+      content = await fs.readFile(this.settingsPath, 'utf-8')
+      this.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(content) } as AppSettings
+    } catch (error: any) {
+      if (content === null && error.code === 'ENOENT') {
+        this.settings = { ...DEFAULT_SETTINGS, language: firstLanguage(this.systemLanguages()) }
+        await this.saveSettings()
+      } else {
+        console.error('[SettingsManager] Could not read the settings:', error)
+        this.settings = { ...DEFAULT_SETTINGS }
+      }
     }
+    this.cachedMinimizeToTray = this.settings!.minimizeToTray
+    return this.settings!
   }
 
   async saveSettings(): Promise<void> {
-    if (!this.settings) {
-      return
-    }
-
-    try {
-      await this.ensureSettingsDir()
-      this.settings.lastUpdated = new Date().toISOString()
-      await fs.writeFile(
-        this.settingsPath,
-        JSON.stringify(this.settings, null, 2),
-        'utf-8'
-      )
-      console.log('[SettingsManager] Settings saved successfully')
-    } catch (error) {
-      console.error('[SettingsManager] Failed to save settings:', error)
-      throw error
-    }
+    if (!this.settings) return
+    this.settings.lastUpdated = new Date().toISOString()
+    await replaceFile(this.settingsPath, JSON.stringify(this.settings, null, 2))
   }
 
   async updateSettings(updates: Partial<AppSettings>): Promise<void> {
@@ -95,7 +81,6 @@ export class SettingsManager {
       // Update Electron's login item settings
       app.setLoginItemSettings({
         openAtLogin: enabled,
-        openAsHidden: false,
         ...(process.platform === 'darwin' ? { type: 'mainAppService' } : {}),
         ...(process.platform === 'win32' ? { path: process.execPath, args: [] } : {})
       })
@@ -111,20 +96,17 @@ export class SettingsManager {
     }
   }
 
-  async getStartOnBootStatus(): Promise<boolean> {
-    const settings = await this.getSettings()
-    return settings.startOnBoot
+  /** The assistant starts with the app for people who asked for that, or who had it on when the app closed. */
+  async shouldStartAssistantAtLaunch(): Promise<boolean> {
+    const { startOnBoot, resumeAssistant } = await this.getSettings()
+    if (resumeAssistant) await this.updateSettings({ resumeAssistant: undefined })
+    return startOnBoot || Boolean(resumeAssistant)
   }
 
   async setMinimizeToTray(enabled: boolean): Promise<void> {
     await this.updateSettings({ minimizeToTray: enabled })
     this.cachedMinimizeToTray = enabled
     console.log(`[SettingsManager] Minimize to tray ${enabled ? 'enabled' : 'disabled'}`)
-  }
-
-  async getMinimizeToTray(): Promise<boolean> {
-    const settings = await this.getSettings()
-    return settings.minimizeToTray
   }
 
   /**
@@ -140,34 +122,9 @@ export class SettingsManager {
     return DEFAULT_SETTINGS.minimizeToTray
   }
 
-  async setAutoUpdate(enabled: boolean): Promise<void> {
-    await this.updateSettings({ autoUpdate: enabled })
-    console.log(`[SettingsManager] Auto-update ${enabled ? 'enabled' : 'disabled'}`)
-  }
-
-  async getAutoUpdate(): Promise<boolean> {
-    const settings = await this.getSettings()
-    return settings.autoUpdate
-  }
-
-  async setTelemetry(enabled: boolean): Promise<void> {
-    await this.updateSettings({ telemetry: enabled })
-    console.log(`[SettingsManager] Telemetry ${enabled ? 'enabled' : 'disabled'}`)
-  }
-
-  async getTelemetry(): Promise<boolean> {
-    const settings = await this.getSettings()
-    return settings.telemetry
-  }
-
   async setLanguage(language: string): Promise<void> {
     await this.updateSettings({ language })
     console.log(`[SettingsManager] Language set to ${language}`)
-  }
-
-  async getLanguage(): Promise<string> {
-    const settings = await this.getSettings()
-    return settings.language || 'en'
   }
 
   async applyStartupSettings(): Promise<void> {
@@ -178,7 +135,6 @@ export class SettingsManager {
       if (settings.startOnBoot !== undefined) {
         app.setLoginItemSettings({
           openAtLogin: settings.startOnBoot,
-          openAsHidden: false,
           ...(process.platform === 'darwin' ? { type: 'mainAppService' } : {}),
           ...(process.platform === 'win32' ? { path: process.execPath, args: [] } : {})
         })

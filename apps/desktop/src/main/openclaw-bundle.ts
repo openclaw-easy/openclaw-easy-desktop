@@ -1,18 +1,28 @@
 import * as path from 'path'
 import * as fs from 'fs'
-import * as crypto from 'crypto'
-import { spawn } from 'child_process'
+import * as os from 'os'
+import { execFile, spawn } from 'child_process'
+import { promisify } from 'util'
+import type { SetupState } from '../shared/assistantStatus'
 
 export type BundleLogger = (msg: string) => void
 
-function copyRecursive(src: string, dest: string): void {
-  if (fs.statSync(src).isDirectory()) {
-    fs.mkdirSync(dest, { recursive: true })
-    for (const entry of fs.readdirSync(src)) {
-      copyRecursive(path.join(src, entry), path.join(dest, entry))
+const BACKUP_LIMIT_MS = 15 * 60 * 1000
+
+/** In the earlier version's folder: the copy of the data that belongs to it. */
+const DATA_COPY = 'easy-data-copy'
+/** In the installed version's folder: the build that did not start, so that it is not tried again. */
+const REFUSED_BUILD = 'easy-refused-build'
+
+/** On Windows a virus scanner can hold on to new files for a moment. */
+async function renameWhenFree(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return fs.renameSync(from, to)
+    } catch (error) {
+      if (attempt === 10) throw error
+      await new Promise((resolve) => setTimeout(resolve, 500))
     }
-  } else {
-    fs.copyFileSync(src, dest)
   }
 }
 
@@ -26,21 +36,40 @@ function copyRecursive(src: string, dest: string): void {
  * callers share the same install promise.
  */
 export class OpenClawBundle {
-  // Install-dir entries created by `bun install`/this class rather than shipped
-  // by the bundle — an upgrade mirror must not treat them as stale orphans.
-  private static readonly INSTALL_OWNED = ['node_modules', '.package-hash']
-
   private installPromise: Promise<void> | null = null
+  private setupState: SetupState = 'idle'
+  /** Told about every change, so the start screen can show progress and failure. */
+  onSetupState: ((state: SetupState) => void) | null = null
+  /**
+   * Runs when a new version is ready to take the place of `version`, which is still
+   * installed. If it fails, the earlier version stays, and the next app start tries again.
+   * Returns the copy of the data it saved: a newer version changes the data for good, so
+   * there is no way back to `version` without one.
+   */
+  beforeReplace: ((version: string) => Promise<string | null>) | null = null
 
-  constructor(private readonly resourcesPath: string) {}
+  constructor(
+    private readonly resourcesPath: string,
+    private readonly homeDir = os.homedir(),
+    private readonly installPackages = (dir: string, log: BundleLogger) => this.runBunInstall(dir, log),
+  ) {}
+
+  getSetupState(): SetupState {
+    return this.setupState
+  }
+
+  private setSetupState(state: SetupState): void {
+    if (this.setupState === state) return
+    this.setupState = state
+    this.onSetupState?.(state)
+  }
 
   getResourceDir(): string {
     return path.join(this.resourcesPath, 'openclaw')
   }
 
   getEasyHome(): string {
-    const home = process.env.HOME || process.env.USERPROFILE || ''
-    return path.join(home, '.openclaw-easy')
+    return path.join(this.homeDir, '.openclaw-easy')
   }
 
   getInstallDir(): string {
@@ -73,6 +102,15 @@ export class OpenClawBundle {
     return path.join(this.resourcesPath, 'node', name)
   }
 
+  private getPreviousDir(): string {
+    return `${this.getInstallDir()}.previous`
+  }
+
+  /** True from an update until its first successful start, while there is a way back. */
+  isUnproven(): boolean {
+    return fs.existsSync(path.join(this.getPreviousDir(), DATA_COPY))
+  }
+
   isReady(): boolean {
     const dir = this.getInstallDir()
     return (
@@ -89,128 +127,126 @@ export class OpenClawBundle {
       await promise
     } catch (err) {
       this.installPromise = null
+      this.setSetupState('failed')
       throw err
     }
   }
 
-  private async doEnsureInstalled(onLog?: BundleLogger): Promise<void> {
-    const log = onLog ?? (() => {})
+  private async doEnsureInstalled(log: BundleLogger = () => {}): Promise<void> {
+    for (const needed of [this.getResourceDir(), this.getBunBinary(), this.getNodeBinary()]) {
+      if (!fs.existsSync(needed)) throw new Error(`Missing in the app: ${needed}`)
+    }
     const installDir = this.getInstallDir()
-    const resourceDir = this.getResourceDir()
-    const bun = this.getBunBinary()
+    const next = `${installDir}.next`
+    const previous = this.getPreviousDir()
 
-    if (!fs.existsSync(resourceDir)) {
-      throw new Error(`OpenClaw bundle missing in app resources: ${resourceDir}`)
-    }
-    if (!fs.existsSync(bun)) {
-      throw new Error(`Bundled bun binary missing: ${bun}`)
-    }
-    // The Node runtime RUNS openclaw (needs node:sqlite); a missing node binary
-    // would otherwise surface as an opaque ENOENT only when the gateway/CLI is
-    // first spawned. Fail fast here with a clear message (CI smoke also guards
-    // against ever shipping a build without it).
-    const node = this.getNodeBinary()
-    if (!fs.existsSync(node)) {
-      throw new Error(`Bundled node binary missing: ${node}`)
+    // The app was ended between the two renames of an update, or of going back.
+    if (!fs.existsSync(installDir) && fs.existsSync(previous)) fs.renameSync(previous, installDir)
+    await this.removeUnused()
+    if (this.isReady()) {
+      const shipped = this.buildOf(this.getResourceDir())
+      if (this.buildOf(installDir) === shipped) return this.setSetupState('ready')
+      if (this.refusedBuild() === shipped) return this.setSetupState('wentBack')
     }
 
-    const firstInstall = !this.isReady()
-    // Detect a bundle upgrade BEFORE copying (compare the NEW resource bundle's
-    // package.json against the installed hash). Used both to prune stale files
-    // and to gate the dependency reinstall.
-    const bundleChanged = firstInstall || this.bundleChanged(installDir, resourceDir)
-
-    if (firstInstall) {
-      log('📦 Setting up OpenClaw runtime (first launch, ~30 seconds)…')
-    }
-
-    fs.mkdirSync(installDir, { recursive: true })
-    this.syncAssets(installDir, resourceDir, bundleChanged)
-
-    if (bundleChanged) {
+    const updating = this.isReady()
+    this.setSetupState('installing')
+    log(updating ? '📦 Updating OpenClaw…' : '📦 Setting up OpenClaw (first launch, about a minute)…')
+    try {
+      fs.rmSync(next, { recursive: true, force: true })
+      // Everything the app ships. A list of parts here would fall behind the build.
+      await fs.promises.cp(this.getResourceDir(), next, { recursive: true })
       log('📥 Installing OpenClaw dependencies…')
-      await this.runBunInstall(bun, installDir, log)
-      this.savePackageHash(installDir)
+      await this.installPackages(next, log)
+
+      if (this.isUnproven()) {
+        // The version in place never started, so the one before it stays the way back.
+        fs.rmSync(installDir, { recursive: true, force: true })
+      } else {
+        if (updating && this.beforeReplace) {
+          this.setSetupState('backingUp')
+          const copy = await this.beforeReplace(this.installedVersion())
+          if (copy) fs.writeFileSync(path.join(installDir, DATA_COPY), copy)
+        }
+        if (fs.existsSync(installDir)) await renameWhenFree(installDir, previous)
+      }
+      await renameWhenFree(next, installDir)
       log('✅ OpenClaw runtime ready')
+      this.setSetupState('ready')
+    } catch (error) {
+      if (!fs.existsSync(installDir) && fs.existsSync(previous)) fs.renameSync(previous, installDir)
+      if (!updating) throw error
+      const reason = error instanceof Error ? error.message : String(error)
+      console.error(`[OpenClawBundle] Going on with OpenClaw ${this.installedVersion()}, the update failed: ${reason}`)
+      log(`⚠️ OpenClaw was not updated, using the earlier version: ${reason}`)
+      this.setSetupState('postponed')
+    } finally {
+      await this.removeUnused()
     }
+  }
+
+  /** A half finished installation, and an earlier version there is no way back to. */
+  private async removeUnused(): Promise<void> {
+    const unused = [`${this.getInstallDir()}.next`, ...(this.isUnproven() ? [] : [this.getPreviousDir()])]
+    for (const dir of unused) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+
+  /** The assistant runs: the earlier version, several hundred megabytes, is no longer needed. */
+  async keepUpdate(): Promise<void> {
+    await this.installPromise?.catch(() => {})
+    fs.rmSync(path.join(this.getPreviousDir(), DATA_COPY), { force: true })
+    await this.removeUnused()
   }
 
   /**
-   * Mirror the packaged payload into the install dir.
-   *
-   * Copies every top-level entry the bundle ships rather than an allowlist:
-   * prepare-openclaw-bundle.mjs is the single source of truth for what a
-   * release contains, and a second list here silently drops whatever the build
-   * starts emitting. That is exactly how `vendor/` — the file: targets the
-   * rewritten package.json deps point at — never reached the install dir, so
-   * `bun install` failed outright and left the runtime with no node_modules.
+   * The new version does not start: put the earlier one back, with the data it can read.
+   * `restoreData` comes first and gets the earlier version to run, so that when anything
+   * fails here, the new version and its data still belong together.
    */
-  private syncAssets(installDir: string, resourceDir: string, prune = false): void {
-    const shipped = fs.readdirSync(resourceDir)
-    // On a bundle upgrade, MIRROR (wipe first) instead of overlaying. An
-    // additive copy leaves files removed/renamed upstream as orphans — a stale
-    // plugin manifest pointing at a deleted setup entry breaks the gateway's
-    // plugins list after an over-the-top update. INSTALL_OWNED entries are
-    // produced by `bun install` here, not by the bundle, so they are not stale.
-    if (prune) {
-      const keep = new Set([...shipped, ...OpenClawBundle.INSTALL_OWNED])
-      for (const entry of fs.readdirSync(installDir)) {
-        // Dotfiles are tool state (install stamps, package-manager metadata),
-        // never shipped payload — deleting them buys nothing and can wipe
-        // state whose owner lives outside this class.
-        if (keep.has(entry) || entry.startsWith('.')) continue
-        try {
-          fs.rmSync(path.join(installDir, entry), { recursive: true, force: true })
-        } catch { /* best effort */ }
-      }
-    }
-    for (const entry of shipped) {
-      const src = path.join(resourceDir, entry)
-      const dest = path.join(installDir, entry)
-      if (prune && fs.statSync(src).isDirectory() && fs.existsSync(dest)) {
-        try { fs.rmSync(dest, { recursive: true, force: true }) } catch { /* best effort */ }
-      }
-      copyRecursive(src, dest)
-    }
-    for (const lockfile of ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']) {
-      const lf = path.join(installDir, lockfile)
-      if (fs.existsSync(lf)) {
-        try { fs.unlinkSync(lf) } catch { /* best effort */ }
-      }
-    }
+  async goBack(restoreData: (run: (args: string[]) => Promise<string>, copy: string) => Promise<void>): Promise<void> {
+    const [installDir, previous] = [this.getInstallDir(), this.getPreviousDir()]
+    const copy = fs.readFileSync(path.join(previous, DATA_COPY), 'utf8')
+    await restoreData((args) => this.run(args, previous), copy)
+    fs.writeFileSync(path.join(previous, REFUSED_BUILD), this.buildOf(installDir))
+    await renameWhenFree(installDir, `${installDir}.next`)
+    await renameWhenFree(previous, installDir)
+    fs.rmSync(path.join(installDir, DATA_COPY), { force: true })
+    await this.removeUnused()
+    this.setSetupState('wentBack')
   }
 
-  /**
-   * True when the bundled openclaw payload changed since the last install.
-   * Compares the NEW resource bundle's package.json hash against the installed
-   * `.package-hash` stamp — computed BEFORE syncAssets so it can also drive
-   * the prune (mirror) of stale plugin/skill files on upgrade.
-   */
-  private bundleChanged(installDir: string, resourceDir: string): boolean {
-    try {
-      const hashFile = path.join(installDir, '.package-hash')
-      const pkgPath = path.join(resourceDir, 'package.json')
-      if (!fs.existsSync(pkgPath)) return false
-      const currentHash = crypto.createHash('sha256').update(fs.readFileSync(pkgPath)).digest('hex')
-      if (!fs.existsSync(hashFile)) return true
-      return fs.readFileSync(hashFile, 'utf-8').trim() !== currentHash
-    } catch {
-      return true
-    }
+  private refusedBuild(): string | null {
+    const file = path.join(this.getInstallDir(), REFUSED_BUILD)
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
   }
 
-  private savePackageHash(installDir: string): void {
-    try {
-      const pkgPath = path.join(installDir, 'package.json')
-      const hash = crypto.createHash('sha256').update(fs.readFileSync(pkgPath)).digest('hex')
-      fs.writeFileSync(path.join(installDir, '.package-hash'), hash)
-    } catch { /* best effort */ }
+  /** Identifies one build of the payload; two builds can share a version and a package list. */
+  private buildOf(dir: string): string {
+    return ['bundle-stamp.json', 'package.json']
+      .map((name) => path.join(dir, name))
+      .map((file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''))
+      .join()
   }
 
-  private runBunInstall(bun: string, installDir: string, log: BundleLogger): Promise<void> {
+  private installedVersion(): string {
+    return JSON.parse(fs.readFileSync(path.join(this.getInstallDir(), 'package.json'), 'utf8')).version
+  }
+
+  /** Run a data command, such as `backup`, with the OpenClaw that is installed now. */
+  async run(args: string[], dir = this.getInstallDir()): Promise<string> {
+    const { stdout } = await promisify(execFile)(this.getNodeBinary(), [path.join(dir, 'openclaw.mjs'), ...args], {
+      cwd: dir,
+      timeout: BACKUP_LIMIT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+    })
+    return stdout
+  }
+
+  private runBunInstall(installDir: string, log: BundleLogger): Promise<void> {
     return new Promise((resolve, reject) => {
       const isWindows = process.platform === 'win32'
-      const proc = spawn(bun, ['install', '--production', '--ignore-scripts'], {
+      const proc = spawn(this.getBunBinary(), ['install', '--production', '--ignore-scripts', '--frozen-lockfile'], {
         cwd: installDir,
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, HOME: this.getEasyHome() },

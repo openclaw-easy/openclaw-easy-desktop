@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
+import i18n from '../i18n'
 import { UpdateInfo } from '../types/electron'
 
 /** Mirrors `UpdatePhase` in main/managers/app-updater.ts. */
-export type UpdatePhase = 'idle' | 'available' | 'downloading' | 'downloaded' | 'error'
+export type UpdatePhase = 'idle' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
 
 /**
  * Consented update flow: detect → user downloads → user restarts.
@@ -24,6 +25,8 @@ export function useAppUpdater() {
     const offAvailable = window.electronAPI?.onUpdateAvailable?.((data) => {
       setUpdateInfo(data)
       setPhase('available')
+      // Also reached when the user asks in Settings after pressing "Later".
+      setDismissed(false)
     })
     const offProgress = window.electronAPI?.onUpdateDownloadProgress?.((p) => {
       setPhase('downloading')
@@ -91,12 +94,13 @@ export function useAppUpdater() {
     const result = await window.electronAPI?.downloadUpdate?.()
     if (result && !result.ok) {
       setPhase('error')
-      setError(result.error ?? 'Download failed')
+      setError(result.error ?? i18n.t('updateBanner.downloadFailed'))
     }
   }, [updateInfo])
 
   /** User pressed "Restart to install". */
   const installUpdate = useCallback(async () => {
+    setPhase('installing')
     await window.electronAPI?.installUpdate?.()
   }, [])
 

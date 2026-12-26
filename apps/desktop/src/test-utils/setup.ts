@@ -12,11 +12,6 @@ vi.mock('electron', () => ({
     getName: vi.fn(() => 'Openclaw Easy'),
     getVersion: vi.fn(() => '1.0.0-test'),
   },
-  safeStorage: {
-    isEncryptionAvailable: vi.fn(() => false),
-    encryptString: vi.fn((s: string) => Buffer.from(s)),
-    decryptString: vi.fn((b: Buffer) => b.toString()),
-  },
   BrowserWindow: {
     getAllWindows: vi.fn(() => []),
   },

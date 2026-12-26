@@ -12,8 +12,7 @@
 #   installer-resources/bun/bun-arm64                     ← Bun binary for Apple Silicon
 #   installer-resources/bun/bun-x64                       ← Bun binary for Intel
 #   installer-resources/bun/bun-windows.exe               ← Bun binary for Windows
-#   installer-resources/openclaw/dist/                    ← compiled OpenClaw JS
-#   installer-resources/openclaw/extensions/              ← bundled channel plugins
+#   installer-resources/openclaw/dist/                    ← compiled OpenClaw JS and plugins
 #   installer-resources/openclaw/skills/                  ← bundled agent skills
 #   installer-resources/openclaw/docs/reference/templates ← workspace templates
 #   installer-resources/openclaw/openclaw.mjs
@@ -165,7 +164,8 @@ fi
 
 # ── OpenClaw payload (delegated to shared Node script) ───────────────────────
 OPENCLAW_BUNDLE_STAMP_BUN_VERSION="$BUN_VERSION" \
-  node "$SCRIPT_DIR/prepare-openclaw-bundle.mjs" "$WORKSPACE_DIR" "$OPENCLAW_DIR"
+  node "$SCRIPT_DIR/prepare-openclaw-bundle.mjs" "$WORKSPACE_DIR" "$OPENCLAW_DIR" \
+    "$BUN_DIR/bun-$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""
@@ -174,7 +174,6 @@ echo "  installer-resources/bun/bun-arm64                     $(du -sh "$BUN_DIR
 echo "  installer-resources/bun/bun-x64                       $(du -sh "$BUN_DIR/bun-x64"   | cut -f1)"
 echo "  installer-resources/bun/bun-windows.exe               $(du -sh "$BUN_DIR/bun-windows.exe" | cut -f1)"
 echo "  installer-resources/openclaw/dist                     $(du -sh "$OPENCLAW_DIR/dist"  | cut -f1)"
-echo "  installer-resources/openclaw/extensions               $(du -sh "$OPENCLAW_DIR/extensions" | cut -f1)"
 echo "  installer-resources/openclaw/skills                   $(du -sh "$OPENCLAW_DIR/skills" | cut -f1)"
 echo "  installer-resources/openclaw/docs/reference/templates $(du -sh "$OPENCLAW_DIR/docs/reference/templates" | cut -f1)"
 echo ""

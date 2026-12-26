@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { WECHAT_ID } from '../../../shared/chatApps'
 
 /**
  * Messaging-channel brand marks. Inline SVG so we ship zero extra assets
@@ -148,7 +149,7 @@ export function getChannelIcon(channelKey: string): React.ComponentType<IconProp
       return FeishuIcon
     case 'line':
       return LineIcon
-    case 'weixin':
+    case WECHAT_ID:
       return WeixinIcon
     default:
       return null

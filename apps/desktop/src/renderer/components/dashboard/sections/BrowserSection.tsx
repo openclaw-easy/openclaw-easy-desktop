@@ -1,210 +1,99 @@
-import React, { useCallback, useEffect, useState } from 'react'
-import { Camera, Globe, Loader2, Play, Power, RefreshCw, Square } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useToast } from '../../../contexts/ToastContext'
-import type { ColorTheme } from '../types'
+import { loadBrowser, openBrowserToSignIn, setBrowserEnabled, type AssistantBrowser } from '../../../lib/browser'
+import { useGatewayRequest } from '../../../gateway/app-gateway'
+import { errorMessage } from '../../../gateway/gateway-client'
+import { Button } from '../../ui/button'
+import { Switch } from '../../ui/choice'
+import { Notice } from '../../ui/notice'
+import { Page, Row, Rows, Section } from '../../ui/page'
+import { Loading } from '../../ui/states'
+import { OfflineNote } from '../OfflineNote'
 
-/**
- * Surface for OpenClaw's dedicated browser (the agent `browser` tool):
- * status, enable/disable, start/stop, and a screenshot smoke test so
- * users can see the assistant's browser actually works.
- */
-
-interface BrowserStatus {
-  enabled: boolean
-  running: boolean
-  profile?: string
-  detectedBrowser?: string | null
-  detectedExecutablePath?: string | null
-  chosenBrowser?: string | null
-  headless?: boolean
-  cdpPort?: number
-  pid?: number | null
-}
-
-interface Props {
-  colors: ColorTheme
-}
-
-export function BrowserSection({ colors }: Props) {
+export function BrowserSection() {
   const { t } = useTranslation()
   const { addToast } = useToast()
-  const [status, setStatus] = useState<BrowserStatus | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState<'toggle' | 'start' | 'stop' | 'screenshot' | null>(null)
-  const [shot, setShot] = useState<{ path: string; dataUrl?: string } | null>(null)
+  const request = useGatewayRequest()
+  const [browser, setBrowser] = useState<AssistantBrowser | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true)
+  const load = useCallback(async () => {
+    if (!request) return
     try {
-      const res = await window.electronAPI?.getBrowserStatus?.()
-      if (res?.success && res.status) {
-        setStatus(res.status)
-      } else if (res?.error) {
-        addToast(res.error, 'error')
-      }
-    } finally {
-      setLoading(false)
+      setBrowser(await loadBrowser(request))
+      setError(null)
+    } catch (err) {
+      setError(errorMessage(err))
     }
-  }, [addToast])
+  }, [request])
 
-  useEffect(() => {
-    load()
-  }, [load])
+  useEffect(() => void load(), [load])
 
-  const run = async (
-    kind: 'toggle' | 'start' | 'stop' | 'screenshot',
-    fn: () => Promise<{ success: boolean; error?: string } | undefined>,
-    successMsg?: string,
-  ) => {
-    setBusy(kind)
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true)
     try {
-      const res = await fn()
-      if (res?.success) {
-        if (successMsg) addToast(successMsg, 'success')
-        await load(true)
-      } else {
-        addToast(res?.error || t('browser.actionFailed', 'Browser action failed'), 'error')
-      }
+      await action()
+      await load()
+    } catch (err) {
+      setError(errorMessage(err))
     } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
-
-  if (loading) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin" style={{ color: colors.text.muted }} />
-      </div>
-    )
-  }
-
-  const statusRow = (label: string, value: React.ReactNode) => (
-    <div className="flex justify-between gap-4 text-sm">
-      <span style={{ color: colors.text.muted }}>{label}</span>
-      <span className="text-right" style={{ color: colors.text.normal }}>{value}</span>
-    </div>
-  )
 
   return (
-    <div className="h-full overflow-y-auto p-6">
-      <div className="mb-6 flex items-center justify-between">
-        <div>
-          <h2 className="flex items-center gap-2 font-display text-lg font-bold tracking-tight" style={{ color: colors.text.header }}>
-            <Globe className="h-5 w-5" />
-            {t('browser.title', 'Assistant Browser')}
-          </h2>
-          <p className="text-sm" style={{ color: colors.text.muted }}>
-            {t('browser.subtitle', 'Your assistant can browse the web in its own dedicated browser — fill forms, read pages, take screenshots.')}
-          </p>
-        </div>
-        <button
-          onClick={() => load()}
-          className="rounded p-2 hover:opacity-80"
-          style={{ backgroundColor: colors.bg.tertiary, color: colors.text.normal }}
-          aria-label={t('common.refresh', 'Refresh')}
-        >
-          <RefreshCw className="h-4 w-4" />
-        </button>
-      </div>
+    <Page title={t('nav.browser')} subtitle={t('browser.subtitle')}>
+      {!request && <OfflineNote />}
+      {request && error && (
+        <Notice tone="bad" title={t('browser.failed')} actions={<Button size="sm" onClick={load}>{t('common.tryAgain')}</Button>}>{error}</Notice>
+      )}
+      {request && !browser && !error && <Loading />}
 
-      <div className="mb-4 rounded-lg border p-4" style={{ borderColor: colors.bg.tertiary, backgroundColor: colors.bg.secondary }}>
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span
-              className="inline-block h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: status?.running ? colors.accent.green : colors.text.muted }}
+      {request && browser && (
+        <>
+          <Rows>
+            <Row
+              title={t('browser.on')}
+              text={
+                !browser.enabled ? t('browser.disabledHint')
+                : browser.detected && t('browser.detected', { name: browser.detected[0].toUpperCase() + browser.detected.slice(1) })
+              }
+              actions={
+                <Switch
+                  checked={browser.enabled}
+                  label={t('browser.on')}
+                  disabled={busy}
+                  onChange={(on) => run(() => setBrowserEnabled(request, on))}
+                />
+              }
             />
-            <span className="text-sm font-semibold" style={{ color: colors.text.header }}>
-              {status?.running
-                ? t('browser.running', 'Running')
-                : t('browser.stopped', 'Stopped')}
-            </span>
-          </div>
-          <button
-            onClick={() =>
-              run('toggle', () => window.electronAPI?.setBrowserEnabled?.(!(status?.enabled ?? true)),
-                status?.enabled
-                  ? t('browser.disabledToast', 'Browser tool disabled')
-                  : t('browser.enabledToast', 'Browser tool enabled'))
-            }
-            disabled={busy !== null}
-            className="flex items-center gap-1 rounded px-3 py-1 text-xs font-medium hover:opacity-80 disabled:opacity-50"
-            style={
-              status?.enabled
-                ? { backgroundColor: colors.button.destructive, color: colors.button.destructiveFg }
-                : { backgroundColor: colors.button.primary, color: colors.button.primaryFg }
-            }
-          >
-            <Power className="h-3.5 w-3.5" />
-            {status?.enabled
-              ? t('browser.disable', 'Disable tool')
-              : t('browser.enable', 'Enable tool')}
-          </button>
-        </div>
+          </Rows>
 
-        <div className="space-y-1.5">
-          {statusRow(
-            t('browser.detected', 'Detected browser'),
-            status?.detectedBrowser
-              ? `${status.detectedBrowser}${status.detectedExecutablePath ? ` (${status.detectedExecutablePath})` : ''}`
-              : t('browser.noneDetected', 'None detected'),
+          {browser.enabled && !browser.detected && (
+            <Notice tone="warn" actions={<Button size="sm" onClick={load}>{t('common.tryAgain')}</Button>}>{t('browser.noneDetected')}</Notice>
           )}
-          {statusRow(t('browser.profile', 'Profile'), status?.profile || '—')}
-          {status?.running && statusRow('PID', status?.pid ?? '—')}
-        </div>
-      </div>
-
-      <div className="mb-4 flex gap-2">
-        <button
-          onClick={() => run('start', () => window.electronAPI?.startBrowser?.(), t('browser.started', 'Browser started'))}
-          disabled={busy !== null || status?.running === true || status?.enabled === false}
-          className="flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium hover:opacity-80 disabled:opacity-50"
-          style={{ backgroundColor: colors.button.primary, color: colors.button.primaryFg }}
-        >
-          {busy === 'start' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-          {t('browser.start', 'Start')}
-        </button>
-        <button
-          onClick={() => run('stop', () => window.electronAPI?.stopBrowser?.(), t('browser.stoppedToast', 'Browser stopped'))}
-          disabled={busy !== null || status?.running !== true}
-          className="flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium hover:opacity-80 disabled:opacity-50"
-          style={{ backgroundColor: colors.button.destructive, color: colors.button.destructiveFg }}
-        >
-          {busy === 'stop' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Square className="h-4 w-4" />}
-          {t('browser.stop', 'Stop')}
-        </button>
-        <button
-          onClick={() =>
-            run('screenshot', async () => {
-              const res = await window.electronAPI?.captureBrowserScreenshot?.()
-              if (res?.success && res.path) setShot({ path: res.path, dataUrl: res.dataUrl })
-              return res
-            })
-          }
-          disabled={busy !== null || status?.running !== true}
-          className="flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium hover:opacity-80 disabled:opacity-50"
-          style={{ backgroundColor: colors.bg.tertiary, color: colors.text.normal }}
-        >
-          {busy === 'screenshot' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
-          {t('browser.screenshot', 'Take screenshot')}
-        </button>
-      </div>
-
-      {status?.enabled === false && (
-        <p className="mb-4 text-sm" style={{ color: colors.text.muted }}>
-          {t('browser.disabledHint', 'The browser tool is disabled — your assistant cannot browse until you enable it.')}
-        </p>
-      )}
-
-      {shot && (
-        <div className="rounded-lg border p-3" style={{ borderColor: colors.bg.tertiary, backgroundColor: colors.bg.secondary }}>
-          <p className="mb-2 break-all font-mono text-xs" style={{ color: colors.text.muted }}>{shot.path}</p>
-          {shot.dataUrl && (
-            <img src={shot.dataUrl} alt="Browser screenshot" className="max-h-96 w-full rounded object-contain" />
+          {browser.enabled && browser.detected && (
+            <Section title={t('browser.signInTitle')}>
+              <p className="max-w-[75ch] text-sm">{t('browser.signInDesc')}</p>
+              <Button
+                icon={ExternalLink}
+                busy={busy}
+                onClick={() =>
+                  run(async () => {
+                    await openBrowserToSignIn(request)
+                    addToast(t('browser.opened'), 'success', 6000)
+                  })
+                }
+              >
+                {t('browser.signIn')}
+              </Button>
+            </Section>
           )}
-        </div>
+        </>
       )}
-    </div>
+    </Page>
   )
 }

@@ -1,936 +1,190 @@
-import { exec, execFile, spawn } from 'child_process';
-import { promisify } from 'util';
+import { spawn } from 'child_process';
+import { existsSync } from 'fs';
+import { statfs } from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { shell } from 'electron';
+import type { InstalledModel, ModelActionResult, ModelDownloadProgress } from '../shared/localModels';
 
-const execAsync = promisify(exec);
-const execFileAsync = promisify(execFile);
-
-export interface ModelInfo {
-  name: string;
-  tag: string;
-  size: string;
-  modified: string;
-  digest?: string;
-  status: 'available' | 'downloading' | 'installed' | 'error';
-  downloadProgress?: number;
+/** Apps opened from the desktop do not get the terminal's PATH, so look in the usual places too. */
+function findOllamaProgram(): string | null {
+  const name = process.platform === 'win32' ? 'ollama.exe' : 'ollama';
+  const folders = [
+    ...(process.env.PATH ?? '').split(path.delimiter),
+    '/usr/local/bin',
+    '/opt/homebrew/bin',
+    '/Applications/Ollama.app/Contents/Resources',
+    path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Ollama'),
+  ];
+  return folders.filter(Boolean).map((folder) => path.join(folder, name)).find((file) => existsSync(file)) ?? null;
 }
 
-export interface ModelDownloadProgress {
-  modelName: string;
-  progress: number;
-  status: string;
-  total?: number;
-  completed?: number;
+export function modelFolder(): string {
+  return process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models');
 }
 
+/** Free bytes on the disk that Ollama downloads to. */
+async function freeModelSpace(): Promise<number> {
+  let folder = modelFolder();
+  // Ollama creates it with the first download.
+  while (!existsSync(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder);
+  const { bavail, bsize } = await statfs(folder);
+  return bavail * bsize;
+}
+
+/** Kept free after a download: a full disk stops the whole computer. */
+const SPARE_BYTES = 2e9;
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** The local models of Ollama, through its HTTP API, which is the same on every system. */
 export class ModelManager {
-  private downloadCallbacks: Map<string, (progress: ModelDownloadProgress) => void> = new Map();
-  private isOllamaAvailable: boolean | null = null;
-  private ollamaDetectionInterval: NodeJS.Timeout | null = null;
-  private isModelManagerPageActive: boolean = false;
+  private starting: Promise<boolean> | null = null;
 
-  /**
-   * Resolve the absolute path to the ollama binary.
-   * macOS GUI apps launch with a stripped PATH (/usr/bin:/bin:/usr/sbin:/sbin),
-   * so bare 'ollama' will ENOENT. We must check known absolute locations.
-   * Returns null if ollama is not found anywhere.
-   */
-  private async resolveOllamaBinary(): Promise<string | null> {
-    // Common absolute install locations that are NOT in the stripped macOS GUI PATH
-    const candidates = [
-      '/usr/local/bin/ollama',
-      '/opt/homebrew/bin/ollama',
-      '/Applications/Ollama.app/Contents/Resources/ollama',
-    ];
+  constructor(
+    private readonly ollamaUrl = 'http://127.0.0.1:11434',
+    private readonly findProgram = findOllamaProgram,
+    private readonly freeSpace = freeModelSpace,
+  ) {}
 
-    const { existsSync } = await import('fs');
-    for (const p of candidates) {
-      if (existsSync(p)) {
-        console.log(`[ModelManager] resolveOllamaBinary: found at ${p}`);
-        return p;
-      }
-    }
-
-    // Last resort: try which (works in dev / terminal-launched app)
-    try {
-      const { stdout } = await execAsync('which ollama');
-      const p = stdout.trim();
-      if (p) {
-        console.log(`[ModelManager] resolveOllamaBinary: found via which → ${p}`);
-        return p;
-      }
-    } catch {
-      // which failed — ollama is not in PATH
-    }
-
-    console.warn('[ModelManager] resolveOllamaBinary: ollama binary not found');
-    return null;
-  }
-
-
-
+  /** True when Ollama answers. Starts it when it is installed but not running. */
   async checkOllamaAvailable(): Promise<boolean> {
+    if (await this.isRunning()) return true;
+    this.starting ??= this.startOllama().finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+
+  private async isRunning(): Promise<boolean> {
     try {
-      console.log('[ModelManager] Checking if Ollama is available...');
-
-      // First, check if Ollama is already running
-      try {
-        await execAsync('curl -s http://localhost:11434/api/version --connect-timeout 2');
-        console.log('[ModelManager] Ollama is available and running');
-        this.isOllamaAvailable = true;
-        return true;
-      } catch {
-        console.log('[ModelManager] Ollama service not running, checking if binary exists...');
-      }
-
-      // Check if Ollama binary exists (either via symlink or app path)
-      let ollamaBinary = null;
-
-      // First, try to find via symlink
-      try {
-        await execAsync('which ollama');
-        ollamaBinary = 'ollama';
-        console.log('[ModelManager] Found ollama via PATH');
-      } catch {
-        // Check if Ollama app is installed (common scenario after manual installation)
-        try {
-          await execAsync('ls /Applications/Ollama.app/Contents/Resources/ollama');
-          ollamaBinary = '/Applications/Ollama.app/Contents/Resources/ollama';
-          console.log('[ModelManager] Found Ollama.app, attempting to start service...');
-        } catch {
-          console.log('[ModelManager] Ollama binary not found anywhere');
-          this.isOllamaAvailable = false;
-          return false;
-        }
-      }
-
-      // If we found Ollama binary, try to start it
-      if (ollamaBinary) {
-        console.log('[ModelManager] Attempting to start Ollama service...');
-        const started = await this.startOllama();
-        if (started) {
-          console.log('[ModelManager] Successfully auto-started Ollama service');
-          this.isOllamaAvailable = true;
-
-          // Notify frontend to refresh
-          const { BrowserWindow } = require('electron');
-          const window = BrowserWindow.getAllWindows()[0];
-          if (window) {
-            window.webContents.send('ollama-installed');
-            window.webContents.send('ollama-status-changed', { available: true });
-          }
-
-          return true;
-        } else {
-          console.log('[ModelManager] Failed to start Ollama service');
-          this.isOllamaAvailable = false;
-          return false;
-        }
-      }
-
-      this.isOllamaAvailable = false;
-      return false;
-    } catch (error) {
-      console.error('[ModelManager] Error checking Ollama availability:', error instanceof Error ? error.message : error);
-      this.isOllamaAvailable = false;
+      return (await fetch(`${this.ollamaUrl}/api/version`, { signal: AbortSignal.timeout(2000) })).ok;
+    } catch {
       return false;
     }
   }
 
-  // Start continuous Ollama detection for Model Manager page
-  startOllamaDetection(): void {
-    console.log('[ModelManager] Starting continuous Ollama detection');
-    this.isModelManagerPageActive = true;
-
-    // Clear any existing interval
-    if (this.ollamaDetectionInterval) {
-      clearInterval(this.ollamaDetectionInterval);
+  private async startOllama(): Promise<boolean> {
+    const program = this.findProgram();
+    if (!program) return false;
+    const child = spawn(program, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', (error) => console.error('[ModelManager] Could not start Ollama:', error.message));
+    child.unref();
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (await this.isRunning()) return true;
     }
-
-    // Check immediately
-    this.checkOllamaDetection();
-
-    // Then check every 3 seconds as requested
-    this.ollamaDetectionInterval = setInterval(() => {
-      this.checkOllamaDetection();
-    }, 3000);
-  }
-
-  // Stop continuous Ollama detection
-  stopOllamaDetection(): void {
-    console.log('[ModelManager] Stopping continuous Ollama detection');
-    this.isModelManagerPageActive = false;
-
-    if (this.ollamaDetectionInterval) {
-      clearInterval(this.ollamaDetectionInterval);
-      this.ollamaDetectionInterval = null;
-    }
-  }
-
-  private async checkOllamaDetection(): Promise<void> {
-    // Only run if Model Manager page is active
-    if (!this.isModelManagerPageActive) {
-      return;
-    }
-
-    try {
-      console.log('[ModelManager] Running Ollama detection check...');
-
-      // Check if Ollama is available (this will also try to start it automatically)
-      const wasAvailable = this.isOllamaAvailable;
-      const isNowAvailable = await this.checkOllamaAvailable();
-
-      console.log(`[ModelManager] Detection result: was=${wasAvailable}, now=${isNowAvailable}`);
-
-      // If Ollama becomes available, notify the frontend and stop detection
-      if (!wasAvailable && isNowAvailable) {
-        console.log('[ModelManager] Ollama became available, stopping detection and notifying frontend');
-        this.stopOllamaDetection();
-
-        // Notify frontend to refresh
-        const { BrowserWindow } = require('electron');
-        const window = BrowserWindow.getAllWindows()[0];
-        if (window) {
-          window.webContents.send('ollama-status-changed', { available: true });
-        }
-      } else if (!isNowAvailable) {
-        console.log('[ModelManager] Ollama still not available, continuing detection...');
-      }
-    } catch (error) {
-      console.log('[ModelManager] Detection check failed:', error instanceof Error ? error.message : error);
-    }
-  }
-
-  async startOllama(): Promise<boolean> {
-    try {
-      console.log('[ModelManager] Attempting to start Ollama...');
-
-      // Check if Ollama is already running
-      try {
-        await execAsync('curl -s http://localhost:11434/api/version --connect-timeout 1');
-        console.log('[ModelManager] Ollama is already running');
-        return true;
-      } catch {
-        console.log('[ModelManager] Ollama not running, starting it...');
-      }
-
-      const ollama_command = await this.resolveOllamaBinary();
-      if (!ollama_command) {
-        console.error('[ModelManager] Ollama binary not found');
-        return false;
-      }
-
-      // Use spawn to start ollama serve in background with proper detachment
-      const { spawn } = require('child_process');
-      const child = spawn(ollama_command, ['serve'], {
-        detached: true,
-        stdio: ['ignore', 'ignore', 'ignore']
-      });
-
-      // Unref to allow parent process to exit independently
-      child.unref();
-
-      console.log(`[ModelManager] Started Ollama process with PID: ${child.pid}`);
-
-      // Wait a moment for startup
-      await new Promise(resolve => setTimeout(resolve, 3000));
-
-      // Check if it's now available
-      try {
-        const result = await execAsync('curl -s http://localhost:11434/api/version --connect-timeout 3');
-        console.log('[ModelManager] Ollama service started successfully, version:', result.stdout.trim());
-        return true;
-      } catch (error) {
-        console.error('[ModelManager] Ollama service failed to start or is not responding:', error instanceof Error ? error.message : error);
-        return false;
-      }
-    } catch (error) {
-      console.error('[ModelManager] Failed to start Ollama:', error);
-      return false;
-    }
-  }
-
-  async installOllama(): Promise<{ success: boolean; message: string; checkInterval?: boolean }> {
-    try {
-      console.log('[ModelManager] Installing Ollama using official installer...');
-
-      const platform = process.platform;
-
-      if (platform === 'darwin') {
-        // macOS: Open the Ollama website for download
-        console.log('[ModelManager] Opening Ollama download page for macOS...');
-
-        const { shell } = require('electron');
-
-        // Open the Ollama download page
-        shell.openExternal('https://ollama.com/download/Ollama-darwin.zip');
-
-        // Start periodic check for installation
-        this.startInstallationCheck();
-
-        return {
-          success: true,
-          message: 'The Ollama download page has been opened in your browser. We\'ll automatically detect when installation is complete.',
-          checkInterval: true
-        };
-
-      } else if (platform === 'win32') {
-        // Windows: Open the Ollama website for download
-        console.log('[ModelManager] Opening Ollama download page for Windows...');
-
-        const { shell } = require('electron');
-        shell.openExternal('https://ollama.com/download/windows');
-
-        // Start periodic check for installation
-        this.startInstallationCheck();
-
-        return {
-          success: true,
-          message: 'The Ollama download page has been opened in your browser. We\'ll automatically detect when installation is complete.',
-          checkInterval: true
-        };
-
-      } else {
-        // Linux: Try to use the install script
-        console.log('[ModelManager] Using official installer for Linux...');
-
-        try {
-          const { stdout } = await execAsync('curl -fsSL https://ollama.com/install.sh | sh');
-          console.log('[ModelManager] Installation output:', stdout);
-
-          // Reset availability check and verify installation
-          this.isOllamaAvailable = null;
-
-          // Give it a moment to start, then check if it's working
-          setTimeout(async () => {
-            const isAvailable = await this.checkOllamaAvailable();
-            if (isAvailable) {
-              console.log('[ModelManager] Ollama installation verified successfully');
-            } else {
-              console.log('[ModelManager] Ollama installed but not running');
-            }
-          }, 5000);
-
-          return {
-            success: true,
-            message: 'Ollama installed successfully! You can now install AI models.'
-          };
-
-        } catch (error) {
-          console.error('[ModelManager] Linux installation failed:', error);
-
-          // Open download page as fallback
-          const { shell } = require('electron');
-          shell.openExternal('https://ollama.com/download/linux');
-
-          // Start periodic check for installation
-          this.startInstallationCheck();
-
-          return {
-            success: true,
-            message: 'The Ollama download page has been opened. We\'ll automatically detect when installation is complete.',
-            checkInterval: true
-          };
-        }
-      }
-
-    } catch (error) {
-      console.error('[ModelManager] Ollama installation failed:', error);
-
-      return {
-        success: false,
-        message: `Installation failed: ${error instanceof Error ? error.message : error}`
-      };
-    }
-  }
-
-  private installCheckInterval: NodeJS.Timeout | null = null;
-  private installCheckCallback: ((installed: boolean) => void) | null = null;
-
-  startInstallationCheck(callback?: (installed: boolean) => void) {
-    if (callback) {
-      this.installCheckCallback = callback;
-    }
-
-    // Clear any existing interval
-    if (this.installCheckInterval) {
-      clearInterval(this.installCheckInterval);
-    }
-
-    console.log('[ModelManager] Starting periodic Ollama installation check...');
-
-    // Check immediately
-    this.checkAndNotifyInstallation();
-
-    // Then check every 1 second for faster detection
-    this.installCheckInterval = setInterval(() => {
-      this.checkAndNotifyInstallation();
-    }, 3000);
-
-    // Stop checking after 5 minutes
-    setTimeout(() => {
-      this.stopInstallationCheck();
-      console.log('[ModelManager] Stopped installation check after timeout');
-    }, 5 * 60 * 1000);
-  }
-
-  private async checkAndNotifyInstallation() {
-    const isInstalled = await this.checkOllamaAvailable();
-
-    if (isInstalled) {
-      console.log('[ModelManager] Ollama installation detected!');
-
-      // Notify the frontend
-      const { BrowserWindow } = require('electron');
-      const window = BrowserWindow.getAllWindows()[0];
-      if (window) {
-        window.webContents.send('ollama-installed');
-      }
-
-      // Call callback if provided
-      if (this.installCheckCallback) {
-        this.installCheckCallback(true);
-      }
-
-      // Stop checking
-      this.stopInstallationCheck();
-    }
-  }
-
-  stopInstallationCheck() {
-    if (this.installCheckInterval) {
-      clearInterval(this.installCheckInterval);
-      this.installCheckInterval = null;
-    }
-    this.installCheckCallback = null;
-  }
-
-  async listInstalledModels(): Promise<ModelInfo[]> {
-    console.log('[ModelManager] Listing installed models');
-    const isAvailable = await this.checkOllamaAvailable();
-    if (!isAvailable) {
-      console.log('[ModelManager] Ollama not available, returning empty list');
-      return [];
-    }
-
-    try {
-      const ollama_command = await this.resolveOllamaBinary();
-      if (!ollama_command) {
-        console.error('[ModelManager] Ollama binary not found for listing');
-        return [];
-      }
-
-      console.log(`[ModelManager] Running: ${ollama_command} list`);
-      const { stdout } = await execFileAsync(ollama_command, ['list']);
-      console.log('[ModelManager] Raw ollama list output:');
-      console.log(stdout);
-      console.log('[ModelManager] Raw output (JSON):', JSON.stringify(stdout));
-      const lines = stdout.split('\n').filter(line => line.trim() && !line.startsWith('NAME'));
-      console.log('[ModelManager] Filtered lines:', lines);
-
-      const models = lines.map(line => {
-        const parts = line.split(/\s+/);
-        console.log('[ModelManager] Parsing line:', line, '-> parts:', parts);
-
-        // Proper parsing: nameTag, id, then size (number + unit), then modified (rest)
-        const nameTag = parts[0] || 'unknown';
-        const id = parts[1] || 'unknown';
-
-        // Size is always parts[2] + parts[3] (e.g., "3.8" + "GB")
-        const size = parts[2] && parts[3] ? `${parts[2]} ${parts[3]}` : 'unknown';
-
-        // Modified is everything from index 4 onwards
-        const modified = parts.slice(4).join(' ') || 'unknown';
-
-        const [name, tag] = nameTag.split(':');
-
-        const model = {
-          name: name || 'unknown',
-          tag: tag || 'latest',
-          size: size,
-          modified: modified,
-          digest: id,
-          status: 'installed' as const
-        };
-        console.log('[ModelManager] Parsed model:', model);
-        return model;
-      });
-      console.log('[ModelManager] Found installed models:', models);
-      return models;
-    } catch (error) {
-      console.error('[ModelManager] Failed to list models:', error instanceof Error ? error.message : error);
-      return [];
-    }
-  }
-
-  async listAvailableModels(): Promise<any[]> {
-    try {
-      console.log('[ModelManager] Fetching available models from ollama.ai/library...');
-
-      // Scrape the actual Ollama library page to get all available models
-      const pageResponse = await execAsync('curl -s -L -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36" https://ollama.ai/library --max-time 10');
-
-      // Extract model names from the HTML using simple text parsing
-      const html = pageResponse.stdout;
-      const modelMatches = html.match(/\/library\/([a-zA-Z0-9._-]+)/g);
-
-      if (modelMatches && modelMatches.length > 0) {
-        console.log('[ModelManager] Found model matches from web scraping:', modelMatches.length);
-
-        // Extract unique model names from the matched URLs
-        const uniqueModelNames = [...new Set(modelMatches.map(match =>
-          match.replace('/library/', '').toLowerCase()
-        ))];
-
-        // Return models immediately with empty tags for instant UI loading
-        const availableModels = uniqueModelNames.map(modelName => {
-          return {
-            id: modelName, // No tag - will be determined during install
-            name: this.formatModelDisplayName(modelName),
-            description: this.getModelDescription(modelName),
-            size: this.estimateModelSize(modelName),
-            category: this.categorizeModel(modelName),
-            provider: this.getProviderFromId(modelName),
-            recommended: this.isRecommendedModel(modelName)
-          };
-        });
-
-        console.log(`[ModelManager] Successfully extracted ${availableModels.length} models from ollama.ai/library`);
-        return availableModels;
-      }
-
-      console.log('[ModelManager] No models found in web scraping - returning empty list');
-      return [];
-
-    } catch (error) {
-      console.error('[ModelManager] Model discovery failed:', error instanceof Error ? error.message : error);
-      return [];
-    }
-  }
-
-  private async getBestTag(modelName: string): Promise<string> {
-    const ollamaBinary = await this.resolveOllamaBinary();
-    if (!ollamaBinary) {
-      console.error('[ModelManager] Ollama binary not found for tag detection');
-      return 'latest';
-    }
-
-    // Try tags in order of preference: no tag first (works for most models), then common tags
-    const tagsToTry = ['', 'latest', 'cloud', 'instruct', 'chat', 'code', 'text'];
-
-    for (const tag of tagsToTry) {
-      const modelWithTag = tag ? `${modelName}:${tag}` : modelName;
-
-      try {
-        console.log(`[ModelManager] Testing tag '${tag || 'no-tag'}' for ${modelName}...`);
-
-        // Quick test: try to pull the model manifest without downloading
-        const testResult = await execFileAsync(ollamaBinary, ['pull', modelWithTag], { timeout: 10000 }).catch(e => ({ stdout: e.stdout || '', stderr: e.stderr || '' }));
-        const testOutput = `${testResult.stdout}${testResult.stderr}`;
-
-        // If it starts pulling (shows "pulling manifest"), the tag works
-        if (testOutput.includes('pulling manifest') || testOutput.includes('pulling')) {
-          console.log(`[ModelManager] Found working tag for ${modelName}: '${tag || 'no-tag'}'`);
-
-          // Cancel the pull since we just wanted to test
-          try { spawn('pkill', ['-f', `ollama pull ${modelWithTag}`], { stdio: 'ignore' }); } catch {}
-
-          return tag || 'latest'; // Return 'latest' if empty tag worked (Ollama's default behavior)
-        }
-
-      } catch (error) {
-        // This tag doesn't work, try the next one
-        console.log(`[ModelManager] Tag '${tag || 'no-tag'}' failed for ${modelName}, trying next...`);
-        continue;
-      }
-    }
-
-    // If all tags fail, return 'latest' as final fallback
-    console.log(`[ModelManager] All tags failed for ${modelName}, using 'latest' as final fallback`);
-    return 'latest';
-  }
-
-  private formatModelDisplayName(id: string): string {
-    return id.split(':')[0].replace(/[-_]/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
-  }
-
-  private categorizeModel(id: string): string {
-    const name = id.toLowerCase();
-    if (name.includes('code') || name.includes('coder')) {return 'coding';}
-    if (name.includes('chat')) {return 'chat';}
-    if (name.includes('1b') || name.includes('2b')) {return 'lightweight';}
-    return 'general';
-  }
-
-  private getProviderFromId(id: string): string {
-    // All models are community-provided through Ollama
-    return 'Community';
-  }
-
-  private estimateModelSize(modelName: string): string {
-    const name = modelName.toLowerCase();
-    // Estimate sizes based on common model patterns
-    if (name.includes('1b') || name.includes('1.5b')) {return '~1GB';}
-    if (name.includes('2b')) {return '~1.5GB';}
-    if (name.includes('3b')) {return '~2GB';}
-    if (name.includes('7b')) {return '~4GB';}
-    if (name.includes('8b')) {return '~4.5GB';}
-    if (name.includes('13b')) {return '~7GB';}
-    if (name.includes('70b')) {return '~40GB';}
-    if (name.includes('embed')) {return '~1GB';}
-    if (name.includes('code')) {return '~3GB';}
-    return '~4GB'; // Default estimate
-  }
-
-  private getModelDescription(modelName: string): string {
-    // Dynamic description without hardcoded model names
-    const cleanName = modelName.replace(/[-_:]/g, ' ')
-      .split(' ')
-      .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(' ');
-    return `${cleanName} - Open-source language model available through Ollama`;
-  }
-
-  private isRecommendedModel(modelName: string): boolean {
-    // No hardcoded recommendations - all models are equal
     return false;
   }
 
-  async installModel(modelId: string, onProgress?: (progress: ModelDownloadProgress) => void): Promise<{ success: boolean; message: string }> {
-    const isAvailable = await this.checkOllamaAvailable();
-    if (!isAvailable) {
-      // Attempt to start or install Ollama
-      const started = await this.startOllama();
-      if (!started) {
-        return {
-          success: false,
-          message: 'Ollama is not available. Please install Ollama first or enable Auto-Install in settings.'
-        };
-      }
-    }
+  /** The Models page notices by itself when the installation is done. */
+  async installOllama(): Promise<void> {
+    const page = { darwin: 'Ollama-darwin.zip', win32: 'windows' }[process.platform as string] ?? 'linux';
+    await shell.openExternal(`https://ollama.com/download/${page}`);
+  }
 
+  async listInstalledModels(): Promise<InstalledModel[]> {
+    if (!(await this.checkOllamaAvailable())) return [];
     try {
-      console.log(`[ModelManager] Installing model: ${modelId}`);
-
-      if (onProgress) {
-        this.downloadCallbacks.set(modelId, onProgress);
-      }
-
-      // Find the ollama binary path first (handles stripped macOS GUI PATH)
-      const ollamaBinary = await this.resolveOllamaBinary();
-      if (!ollamaBinary) {
-        return { success: false, message: 'Ollama binary not found. Please ensure Ollama is installed.' };
-      }
-      console.log(`[ModelManager] Using ollama binary at: ${ollamaBinary}`);
-
-      // Extract model name from modelId (remove any existing tag)
-      const modelName = modelId.split(':')[0];
-      console.log(`[ModelManager] Installing ${modelName}...`);
-
-      // Try each tag in sequence until one works
-      const tagsToTry = ['', 'latest', 'cloud', 'instruct', 'chat', 'code', 'text'];
-
-      for (let i = 0; i < tagsToTry.length; i++) {
-        const tag = tagsToTry[i];
-        const modelWithTag = tag === '' ? modelName : `${modelName}:${tag}`;
-
-        console.log(`[ModelManager] Trying tag '${tag || 'no-tag'}' for ${modelName} (${i + 1}/${tagsToTry.length})...`);
-
-        try {
-          const result = await this.tryInstallWithTag(ollamaBinary, modelWithTag, modelId, onProgress);
-          if (result.success) {
-            console.log(`[ModelManager] Successfully installed ${modelName} with tag '${tag || 'no-tag'}'`);
-            return result;
-          } else {
-            console.log(`[ModelManager] Tag '${tag || 'no-tag'}' failed for ${modelName}, trying next...`);
-          }
-        } catch (error) {
-          console.log(`[ModelManager] Tag '${tag || 'no-tag'}' failed for ${modelName} with error:`, error);
-        }
-      }
-
-      // All tags failed
-      console.error(`[ModelManager] All tags failed for ${modelName}`);
-      return {
-        success: false,
-        message: `Failed to install model ${modelName} - model may not exist or be available`
-      };
-
+      const response = await fetch(`${this.ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(10_000) });
+      const { models } = (await response.json()) as { models?: Array<{ name: string; size: number }> };
+      return (models ?? []).map(({ name, size }) => ({ id: name, size }));
     } catch (error) {
-      this.downloadCallbacks.delete(modelId);
-      console.error(`[ModelManager] Error installing model ${modelId}:`, error);
-      return {
-        success: false,
-        message: `Error installing model: ${error instanceof Error ? error.message : error}`
-      };
+      console.error('[ModelManager] Could not list models:', errorText(error));
+      return [];
     }
   }
 
-  private async tryInstallWithTag(
-    ollamaBinary: string,
-    modelWithTag: string,
-    originalModelId: string,
-    onProgress?: (progress: ModelDownloadProgress) => void
-  ): Promise<{ success: boolean; message: string }> {
-    return new Promise((resolve) => {
-      const child = execFile(ollamaBinary, ['pull', modelWithTag]);
-      let buffer = '';
+  async installModel(
+    modelId: string,
+    onProgress: (progress: ModelDownloadProgress) => void = () => {},
+  ): Promise<ModelActionResult> {
+    const cancel = new AbortController();
+    try {
+      if (!(await this.checkOllamaAvailable())) return { success: false, reason: 'notRunning' };
+      return await this.download(modelId, onProgress, cancel.signal);
+    } catch (error) {
+      console.error(`[ModelManager] ${modelId}:`, errorText(error));
+      return { success: false, reason: 'interrupted' };
+    } finally {
+      cancel.abort();
+      onProgress({ modelName: modelId, progress: 100, status: 'ended' });
+    }
+  }
 
-      // Ollama outputs progress to stderr, not stdout
-      child.stderr?.on('data', (data) => {
-        const output = data.toString();
-        buffer += output;
-        this.parseOllamaProgress(originalModelId, buffer, onProgress);
-      });
+  private async download(
+    modelId: string,
+    onProgress: (progress: ModelDownloadProgress) => void,
+    signal: AbortSignal,
+  ): Promise<ModelActionResult> {
+    const response = await this.send('POST', '/api/pull', modelId, signal);
+    if (!response.ok || !response.body) return { success: false, message: await this.failure(response) };
 
-      child.stdout?.on('data', (data) => {
-        const output = data.toString();
-        buffer += output;
-        this.parseOllamaProgress(originalModelId, buffer, onProgress);
-      });
-
-      // Guard against spawn failures (binary missing, permissions, etc.)
-      // Without this, an ENOENT would be an unhandled rejection and crash the main process.
-      child.on('error', (err) => {
-        console.error(`[ModelManager] tryInstallWithTag spawn error for ${modelWithTag}:`, err.message);
-        resolve({ success: false, message: `Spawn error: ${err.message}` });
-      });
-
-      child.on('close', (code) => {
-        if (code === 0) {
-          if (onProgress) {
-            onProgress({
-              modelName: originalModelId,
-              progress: 100,
-              status: 'Installation complete'
-            });
-          }
-          resolve({
-            success: true,
-            message: `Model ${modelWithTag} installed successfully`
-          });
+    // Ollama sends one JSON object per line, and a model is several files.
+    const files = new Map<string, { total: number; completed: number }>();
+    const decoder = new TextDecoder();
+    let rest = '';
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      rest += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      const lines = rest.split('\n');
+      rest = done ? '' : (lines.pop() ?? '');
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const step = JSON.parse(line) as { status?: string; error?: string; digest?: string; total?: number; completed?: number };
+        if (step.error?.includes('file does not exist')) return { success: false, reason: 'unknownModel' };
+        if (step.error) return { success: false, message: step.error };
+        if (step.status === 'success') return { success: true };
+        if (step.digest && step.total) {
+          // The first line about a file says how large it is, and how much of it is here from an earlier try.
+          const isNew = !files.has(step.digest);
+          files.set(step.digest, { total: step.total, completed: step.completed ?? 0 });
+          const all = [...files.values()];
+          const total = all.reduce((bytes, file) => bytes + file.total, 0);
+          const completed = all.reduce((bytes, file) => bytes + file.completed, 0);
+          const tooLarge = isNew && (await this.missingSpace(total - completed));
+          if (tooLarge) return tooLarge;
+          onProgress({ modelName: modelId, progress: Math.round((completed / total) * 100), status: 'downloading' });
+        } else if (files.size === 0) {
+          onProgress({ modelName: modelId, progress: 0, status: 'preparing' });
         } else {
-          resolve({
-            success: false,
-            message: `Failed to install model ${modelWithTag}`
-          });
+          onProgress({ modelName: modelId, progress: 100, status: 'verifying' });
         }
-      });
+      }
+      if (done) return { success: false, reason: 'interrupted' };
+    }
+  }
+
+  private async missingSpace(bytes: number): Promise<ModelActionResult | null> {
+    if (bytes === 0) return null;
+    const free = await this.freeSpace().catch(() => Infinity);
+    const needed = bytes + SPARE_BYTES;
+    return needed > free ? { success: false, reason: 'noSpace', space: { needed, free } } : null;
+  }
+
+  async removeModel(modelId: string): Promise<ModelActionResult> {
+    if (!(await this.checkOllamaAvailable())) return { success: false, reason: 'notRunning' };
+    try {
+      const response = await this.send('DELETE', '/api/delete', modelId);
+      return response.ok ? { success: true } : { success: false, message: await this.failure(response) };
+    } catch (error) {
+      console.error(`[ModelManager] ${modelId}:`, errorText(error));
+      return { success: false, reason: 'interrupted' };
+    }
+  }
+
+  private send(method: string, route: string, model: string, signal?: AbortSignal): Promise<Response> {
+    return fetch(`${this.ollamaUrl}${route}`, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model }),
+      signal,
     });
   }
 
-  private parseOllamaProgress(modelId: string, buffer: string, onProgress?: (progress: ModelDownloadProgress) => void) {
-    if (!onProgress) {return;}
-
-    // Strip ANSI escape sequences and control characters from the buffer
-    const cleanBuffer = buffer.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
-                              .replace(/\x1b\[[?][0-9]*[hl]/g, '')
-                              .replace(/\[K/g, '')
-                              .replace(/\[A/g, '')
-                              .replace(/\[\d+G/g, '');
-
-    // Parse Ollama's progress output - look for the last line with percentage
-    const lines = cleanBuffer.split('\n');
-
-    // Process lines in reverse to get the most recent progress
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const cleanLine = lines[i].trim();
-      if (!cleanLine) {continue;}
-
-      // Look for pulling with percentage (e.g., "pulling f5074b1221da:   3%")
-      const pullMatch = cleanLine.match(/pulling\s+[\w:]+:\s*(\d+)%/);
-      if (pullMatch) {
-        const progress = parseInt(pullMatch[1]);
-
-        onProgress({
-          modelName: modelId,
-          progress,
-          status: `Downloading model... ${progress}%`
-        });
-        return; // Exit after finding most recent progress
-      }
-
-      // Look for simple percentage anywhere in the line
-      const percentMatch = cleanLine.match(/(\d+)%/);
-      if (percentMatch) {
-        const progress = parseInt(percentMatch[1]);
-
-        onProgress({
-          modelName: modelId,
-          progress,
-          status: `Downloading... ${progress}%`
-        });
-        return;
-      }
-    }
-
-    // Check for special states if no percentage found
-    const fullText = cleanBuffer.toLowerCase();
-
-    if (fullText.includes('pulling manifest')) {
-      onProgress({
-        modelName: modelId,
-        progress: 1,
-        status: 'Preparing download...'
-      });
-    } else if (fullText.includes('verifying')) {
-      onProgress({
-        modelName: modelId,
-        progress: 95,
-        status: 'Verifying model...'
-      });
-    } else if (fullText.includes('success') || fullText.includes('complete')) {
-      onProgress({
-        modelName: modelId,
-        progress: 100,
-        status: 'Installation complete'
-      });
-    }
+  private async failure(response: Response): Promise<string> {
+    const body = (await response.json().catch(() => null)) as { error?: string } | null;
+    return body?.error ?? `Ollama answered with HTTP ${response.status}`;
   }
-
-  async removeModel(modelId: string): Promise<{ success: boolean; message: string }> {
-    const isAvailable = await this.checkOllamaAvailable();
-    if (!isAvailable) {
-      return {
-        success: false,
-        message: 'Ollama is not available'
-      };
-    }
-
-    try {
-      console.log(`[ModelManager] Removing model: ${modelId}`);
-
-      // Get list of installed models to find the exact match
-      const installedModels = await this.listInstalledModels();
-      const installedModelNames = installedModels.map(m => `${m.name}:${m.tag}`);
-      console.log(`[ModelManager] Installed models:`, installedModelNames);
-
-      // Parse the requested modelId
-      const [requestedName, requestedTag] = modelId.split(':');
-
-      // Try to find the best match:
-      // 1. Exact match (name:tag)
-      // 2. Name match with any tag
-      // 3. Starts-with match (for versioned models like minimax-m2 -> minimax-m2.1)
-      const exactMatch = installedModels.find(m =>
-        `${m.name}:${m.tag}` === modelId
-      );
-
-      const nameMatch = installedModels.find(m =>
-        m.name === requestedName
-      );
-
-      const startsWithMatch = installedModels.find(m =>
-        m.name.startsWith(requestedName)
-      );
-
-      const modelToRemove = exactMatch || nameMatch || startsWithMatch;
-
-      if (!modelToRemove) {
-        return {
-          success: false,
-          message: `Model '${modelId}' not found. Available models: ${installedModelNames.join(', ') || 'none'}`
-        };
-      }
-
-      const fullModelName = `${modelToRemove.name}:${modelToRemove.tag}`;
-      console.log(`[ModelManager] Found model to remove: ${fullModelName}`);
-
-      const ollamaBinary = await this.resolveOllamaBinary();
-      if (!ollamaBinary) {
-        return { success: false, message: 'Ollama binary not found' };
-      }
-      await execFileAsync(ollamaBinary, ['rm', fullModelName]);
-
-      return {
-        success: true,
-        message: `Model ${fullModelName} removed successfully`
-      };
-    } catch (error) {
-      console.error(`[ModelManager] Error removing model ${modelId}:`, error);
-      return {
-        success: false,
-        message: `Error removing model: ${error instanceof Error ? error.message : error}`
-      };
-    }
-  }
-
-  async validateModel(modelId: string): Promise<{ success: boolean; message: string }> {
-    const isAvailable = await this.checkOllamaAvailable();
-    if (!isAvailable) {
-      return {
-        success: false,
-        message: 'Ollama is not available'
-      };
-    }
-
-    try {
-      console.log(`[ModelManager] Validating model: ${modelId}`);
-
-      const ollamaBinary = await this.resolveOllamaBinary();
-      if (!ollamaBinary) {
-        return { success: false, message: 'Ollama binary not found' };
-      }
-      // Test the model with a simple prompt
-      const { stdout } = await execFileAsync(ollamaBinary, ['generate', modelId, '--stream=false'], { input: 'Test prompt' } as any);
-
-      if (stdout.trim()) {
-        return {
-          success: true,
-          message: `Model ${modelId} is working correctly`
-        };
-      } else {
-        return {
-          success: false,
-          message: `Model ${modelId} did not respond properly`
-        };
-      }
-    } catch (error) {
-      console.error(`[ModelManager] Error validating model ${modelId}:`, error);
-      return {
-        success: false,
-        message: `Error validating model: ${error instanceof Error ? error.message : error}`
-      };
-    }
-  }
-
-  async getModelInfo(modelId: string): Promise<ModelInfo | null> {
-    const models = await this.listInstalledModels();
-    const [name, tag] = modelId.split(':');
-
-    return models.find(m =>
-      m.name === name && (m.tag === tag || (tag === undefined && m.tag === 'latest'))
-    ) || null;
-  }
-
-  async getStorageInfo(): Promise<{ totalSize: string; modelCount: number }> {
-    try {
-      const models = await this.listInstalledModels();
-      const modelCount = models.length;
-
-      // Calculate total size (rough approximation)
-      let totalBytes = 0;
-      for (const model of models) {
-        const sizeStr = model.size;
-        if (sizeStr.includes('GB')) {
-          totalBytes += parseFloat(sizeStr) * 1024 * 1024 * 1024;
-        } else if (sizeStr.includes('MB')) {
-          totalBytes += parseFloat(sizeStr) * 1024 * 1024;
-        }
-      }
-
-      const totalGB = (totalBytes / (1024 * 1024 * 1024)).toFixed(1);
-
-      return {
-        totalSize: `${totalGB}GB`,
-        modelCount
-      };
-    } catch (error) {
-      console.error('[ModelManager] Error getting storage info:', error);
-      return {
-        totalSize: 'Unknown',
-        modelCount: 0
-      };
-    }
-  }
-
 }

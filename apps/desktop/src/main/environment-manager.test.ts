@@ -139,7 +139,7 @@ describe('EnvironmentManager.initializeEnvironment (legacy env cleanup)', () => 
     const mgr = new EnvironmentManager()
     await mgr.initializeEnvironment()
     const once = fs.readFileSync(zshrc(), 'utf-8')
-    await mgr.updateEnvironmentVariables()
+    await mgr.initializeEnvironment()
     expect(fs.readFileSync(zshrc(), 'utf-8')).toBe(once)
   })
 })

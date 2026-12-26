@@ -21,15 +21,6 @@ export interface WhisperStatusInfo {
   error?: string
 }
 
-export const WHISPER_MODELS = [
-  { id: 'tiny', name: 'Tiny (~75 MB)', size: '75 MB' },
-  { id: 'base', name: 'Base (~150 MB)', size: '150 MB' },
-  { id: 'small', name: 'Small (~500 MB) — recommended', size: '500 MB' },
-  { id: 'medium', name: 'Medium (~1.5 GB)', size: '1.5 GB' },
-  { id: 'large-v3', name: 'Large v3 (~3 GB, most accurate)', size: '3 GB' },
-  { id: 'turbo', name: 'Turbo (~1.5 GB, fast + accurate)', size: '1.5 GB' },
-] as const
-
 const DEFAULT_PORT = 8000
 const DEFAULT_MODEL = 'small'
 const HEALTH_POLL_INTERVAL = 2000
@@ -337,7 +328,6 @@ export class WhisperServerManager {
 
   private sendLog(message: string) {
     console.log(`[WhisperServer] ${message}`)
-    this.mainWindow?.webContents?.send('whisper-server:log', message)
   }
 
   private async waitForHealth(): Promise<void> {

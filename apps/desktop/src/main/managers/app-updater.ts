@@ -29,6 +29,7 @@ export type UpdatePhase =
   | "available"
   | "downloading"
   | "downloaded"
+  | "installing"
   | "error";
 
 export interface AppUpdaterDeps {
@@ -39,6 +40,10 @@ export interface AppUpdaterDeps {
   /** electron-updater throws outside a packaged app; dev uses the no-op path. */
   isPackaged: boolean;
   currentVersion: string;
+  /** Stop what would keep the app open or its files in use. */
+  beforeInstall: () => Promise<void>;
+  /** The installer refused after all, so the app stays open. */
+  onInstallFailed: () => void;
 }
 
 /**
@@ -112,6 +117,7 @@ export class AppUpdater {
     });
 
     autoUpdater.on("error", (err) => {
+      if (this.phase === "installing") this.deps.onInstallFailed();
       this.phase = "error";
       // Surface the reason: a failed update is otherwise a silent dead end,
       // and unsigned Windows builds fail here in a way users must be told about.
@@ -119,19 +125,17 @@ export class AppUpdater {
     });
   }
 
-  async check(): Promise<{ hasUpdate: boolean; latestVersion?: string }> {
+  async check({ askedByUser = false } = {}): Promise<{ hasUpdate: boolean; needsNewerSystem?: boolean; latestVersion?: string }> {
     if (!this.deps.isPackaged) return { hasUpdate: false };
-    if (!(await this.deps.isEnabled())) return { hasUpdate: false };
+    if (!askedByUser && !(await this.deps.isEnabled())) return { hasUpdate: false };
     this.init();
     const result = await autoUpdater.checkForUpdates();
     const version = result?.updateInfo?.version;
-    const hasUpdate = Boolean(
-      version && isNewerSemver(version, this.deps.currentVersion),
-    );
-    if (hasUpdate) this.latestVersion = version ?? null;
-    return hasUpdate
-      ? { hasUpdate, latestVersion: version }
-      : { hasUpdate: false };
+    if (!result || !version || !isNewerSemver(version, this.deps.currentVersion)) return { hasUpdate: false };
+    // The feed may name the oldest system that can start this version.
+    if (!result.isUpdateAvailable) return { hasUpdate: false, needsNewerSystem: true, latestVersion: version };
+    this.latestVersion = version;
+    return { hasUpdate: true, latestVersion: version };
   }
 
   /** User pressed "Download update". */
@@ -148,13 +152,17 @@ export class AppUpdater {
    * unsigned build needs — the SmartScreen / Gatekeeper prompt must be
    * visible rather than a silently failed update.
    */
-  install(): void {
+  async install(): Promise<void> {
     if (!this.deps.isPackaged || this.phase !== "downloaded") return;
+    this.phase = "installing";
+    try {
+      await this.deps.beforeInstall();
+    } catch (error) {
+      this.phase = "downloaded";
+      this.deps.onInstallFailed();
+      throw error;
+    }
     autoUpdater.quitAndInstall(false, true);
-  }
-
-  getState(): { phase: UpdatePhase; latestVersion: string | null } {
-    return { phase: this.phase, latestVersion: this.latestVersion };
   }
 
   private emit(channel: string, payload: unknown): void {

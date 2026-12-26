@@ -22,7 +22,7 @@ interface IconProps {
 /** Anthropic mark — solid square with the Claude angle slice. */
 export function AnthropicIcon({ size = 20, className }: IconProps) {
   return (
-    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-label="Anthropic">
+    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-hidden="true">
       <rect width="256" height="256" rx="48" fill="#181818" />
       <path
         d="M88.6 71.6h28.8l52.5 113.6h-28.6l-10.7-23.9h-55.2l-10.7 23.9H36.1l52.5-113.6Zm32 65.5L102.7 96l-17.9 41.1h35.8Z"
@@ -36,7 +36,7 @@ export function AnthropicIcon({ size = 20, className }: IconProps) {
 /** OpenAI mark — the hexagonal knot. */
 export function OpenAIIcon({ size = 20, className }: IconProps) {
   return (
-    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-label="OpenAI">
+    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-hidden="true">
       <rect width="256" height="256" rx="48" fill="#fff" />
       <path
         fill="#000"
@@ -49,7 +49,7 @@ export function OpenAIIcon({ size = 20, className }: IconProps) {
 /** Google Gemini mark — the four-pointed star. */
 export function GoogleGeminiIcon({ size = 20, className }: IconProps) {
   return (
-    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-label="Google Gemini">
+    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-hidden="true">
       <rect width="256" height="256" rx="48" fill="#fff" />
       <defs>
         <linearGradient id="gemini-grad" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -69,7 +69,7 @@ export function GoogleGeminiIcon({ size = 20, className }: IconProps) {
 /** Venice AI mark — circular V monogram. Venice's public brand color is #DCAB6B. */
 export function VeniceIcon({ size = 20, className }: IconProps) {
   return (
-    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-label="Venice AI">
+    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-hidden="true">
       <rect width="256" height="256" rx="48" fill="#0C0E12" />
       <path
         d="M64 72 L128 192 L192 72 L168 72 L128 148 L88 72 Z"
@@ -82,7 +82,7 @@ export function VeniceIcon({ size = 20, className }: IconProps) {
 /** OpenRouter mark — directional arrow on dark. */
 export function OpenRouterIcon({ size = 20, className }: IconProps) {
   return (
-    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-label="OpenRouter">
+    <svg viewBox="0 0 256 256" width={size} height={size} className={className} aria-hidden="true">
       <rect width="256" height="256" rx="48" fill="#0F1117" />
       <circle cx="80" cy="128" r="20" fill="none" stroke="#9CA3AF" strokeWidth="10" />
       <circle cx="176" cy="80" r="14" fill="#fff" />
@@ -94,6 +94,30 @@ export function OpenRouterIcon({ size = 20, className }: IconProps) {
 }
 
 /** Resolves a provider id to its icon component. */
+export function XaiIcon({ size = 20, className }: IconProps) {
+  return (
+    <svg viewBox="-4 -4 32 32" width={size} height={size} className={className} aria-hidden="true">
+      <rect x="-4" y="-4" width="32" height="32" rx="6" fill="#fff" />
+      <path
+        fill="#000"
+        d="M6.469 8.776 16.512 23h-4.464L2.005 8.776H6.47zm-.004 7.9 2.233 3.164L6.467 23H2l4.465-6.324zM22 2.582V23h-3.659V7.764L22 2.582zM22 1l-9.952 14.095-2.233-3.163L17.533 1H22z"
+      />
+    </svg>
+  )
+}
+
+export function GitHubIcon({ size = 20, className }: IconProps) {
+  return (
+    <svg viewBox="-4 -4 32 32" width={size} height={size} className={className} aria-hidden="true">
+      <rect x="-4" y="-4" width="32" height="32" rx="6" fill="#fff" />
+      <path
+        fill="#000"
+        d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"
+      />
+    </svg>
+  )
+}
+
 export function ProviderIcon({
   provider,
   size = 20,
@@ -114,6 +138,10 @@ export function ProviderIcon({
       return <VeniceIcon size={size} className={className} />
     case 'openrouter':
       return <OpenRouterIcon size={size} className={className} />
+    case 'xai':
+      return <XaiIcon size={size} className={className} />
+    case 'github-copilot':
+      return <GitHubIcon size={size} className={className} />
     default:
       return null
   }

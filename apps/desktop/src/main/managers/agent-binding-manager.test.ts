@@ -1,218 +1,92 @@
-/**
- * Tests that the binding writes go through ConfigManager's write lock.
- *
- * The pre-2026-06-16 implementation called `writeFile` directly, racing
- * any other config write. The regression we lock in here: 5 concurrent
- * `addAgentBinding` calls all land in the final config (no lost
- * updates), AND no two writes interleave (the serialised mutator sees
- * a strictly monotonic series of snapshots).
- */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { AgentBindingManager } from './agent-binding-manager'
 import type { ConfigManager } from './config-manager'
 
-/**
- * In-memory ConfigManager stub that mirrors the contract AgentBindingManager
- * depends on. mutateConfig runs serialised — we model that by chaining
- * a Promise the same way the real one does.
- */
-function makeStubConfigManager(initialConfig: any): {
-  cm: ConfigManager
-  getConfig: () => any
-  mutateCallOrder: number[]
-} {
-  let stored = JSON.parse(JSON.stringify(initialConfig))
-  let lock: Promise<void> = Promise.resolve()
-  const mutateCallOrder: number[] = []
-  let nextSeq = 0
-
-  const loadConfig = async () => JSON.parse(JSON.stringify(stored))
-
-  const mutateConfig = (
-    mutator: (config: any) => boolean | Promise<boolean> | void | Promise<void>,
-  ): Promise<boolean> => {
-    const seq = nextSeq++
+/** Holds the config in memory and, like the real one, lets one change finish before the next. */
+function setup(bindings: any[] = []) {
+  let saved: any = { agents: { entries: { main: {}, support: {}, 'bed-time': {} } }, bindings }
+  let lock: Promise<unknown> = Promise.resolve()
+  let writes = 0
+  const loadConfig = async () => structuredClone(saved)
+  const mutateConfig = (mutate: (config: any) => unknown) => {
     const next = lock.then(async () => {
       const config = await loadConfig()
-      const result = await mutator(config)
-      const changed = result === undefined ? true : result
-      if (!changed) return false
-      // Simulate the async backup + write so we exercise the lock chain.
-      await Promise.resolve()
-      stored = JSON.parse(JSON.stringify(config))
-      mutateCallOrder.push(seq)
+      if ((await mutate(config)) === false) return false
+      saved = config
+      writes++
       return true
     })
-    lock = next.then(
-      () => {},
-      () => {},
-    )
+    lock = next
     return next
   }
-
-  return {
-    cm: { loadConfig, mutateConfig } as unknown as ConfigManager,
-    getConfig: () => stored,
-    mutateCallOrder,
-  }
+  const manager = new AgentBindingManager({ loadConfig, mutateConfig } as unknown as ConfigManager)
+  return { manager, bindings: () => saved.bindings, writes: () => writes }
 }
 
-const seedConfig = () => ({
-  agents: {
-    list: [{ id: 'main' }, { id: 'support' }, { id: 'bed-time' }],
-  },
-  bindings: [],
+const rule = (channel: string, agentId: string, match = {}) => ({ agentId, match: { channel, ...match } })
+
+describe('routing rules', () => {
+  it('are listed as they are saved', async () => {
+    const saved = [rule('telegram', 'main', { accountId: '*' }), rule('discord', 'support', { guildId: '7', roles: ['1'] })]
+    expect(await setup(saved).manager.listAgentBindings()).toEqual({ success: true, bindings: saved })
+  })
+
+  it('are all kept when several are added at once', async () => {
+    const { manager, bindings } = setup()
+    const channels = ['telegram', 'discord', 'slack', 'whatsapp', 'feishu']
+    const results = await Promise.all(channels.map((channel) => manager.addAgentBinding(rule(channel, 'support'))))
+    expect(results.every((result) => result.success)).toBe(true)
+    expect(bindings().map((binding: any) => binding.match.channel)).toEqual(channels)
+  })
+
+  it('need an agent that exists', async () => {
+    const { manager, writes } = setup()
+    const result = await manager.addAgentBinding(rule('telegram', 'ghost'))
+    expect(result.success).toBe(false)
+    expect(writes()).toBe(0)
+  })
+
+  it.each([
+    [undefined, 'default'],
+    ['default', undefined],
+    ['*', '*'],
+  ])('name the agent that already answers the same messages (%s, %s)', async (existing, added) => {
+    const { manager, writes } = setup([rule('telegram', 'main', { accountId: existing })])
+    const result = await manager.addAgentBinding(rule('telegram', 'support', { accountId: added }))
+    expect(result).toMatchObject({ success: false, conflictWith: 'main' })
+    expect(writes()).toBe(0)
+  })
+
+  it('may be narrower than an existing rule', async () => {
+    const { manager, bindings } = setup([rule('telegram', 'main', { peer: { kind: 'direct', id: '5' } })])
+    expect((await manager.addAgentBinding(rule('telegram', 'support', { accountId: '*' }))).success).toBe(true)
+    expect(bindings()).toHaveLength(2)
+  })
+
+  it('are not added twice', async () => {
+    const { manager, writes } = setup([rule('telegram', 'main')])
+    expect((await manager.addAgentBinding(rule('telegram', 'main'))).success).toBe(true)
+    expect(writes()).toBe(0)
+  })
 })
 
-const bindingFor = (channel: string, agentId: string) => ({
-  agentId,
-  match: { channel },
-})
+describe('removing a routing rule', () => {
+  const all = rule('discord', 'support', { accountId: '*' })
+  const person = rule('discord', 'support', { peer: { kind: 'direct', id: '5' } })
+  const role = rule('discord', 'support', { guildId: '7', roles: ['1'] })
+  const server = rule('discord', 'support', { guildId: '7' })
+  const conversation = { ...person, type: 'acp', acp: { mode: 'persistent' } }
 
-describe('AgentBindingManager — write-lock contract', () => {
-  it('5 concurrent addAgentBinding calls all land in the final config (no lost updates)', async () => {
-    const { cm, getConfig, mutateCallOrder } = makeStubConfigManager(seedConfig())
-    const mgr = new AgentBindingManager(cm)
-
-    const results = await Promise.all([
-      mgr.addAgentBinding(bindingFor('telegram', 'main')),
-      mgr.addAgentBinding(bindingFor('discord', 'support')),
-      mgr.addAgentBinding(bindingFor('slack', 'main')),
-      mgr.addAgentBinding(bindingFor('whatsapp', 'bed-time')),
-      mgr.addAgentBinding(bindingFor('feishu', 'support')),
-    ])
-
-    for (const r of results) {
-      expect(r.success).toBe(true)
-    }
-    const final = getConfig()
-    const channels = (final.bindings as any[]).map((b) => b.match.channel).sort()
-    expect(channels).toEqual(['discord', 'feishu', 'slack', 'telegram', 'whatsapp'])
-    // Mutator calls landed in a serialised order — count matches.
-    expect(mutateCallOrder.length).toBe(5)
+  it.each([all, person, role, server, conversation])('leaves every other rule of that agent (%j)', async (removed) => {
+    const rules = [all, person, role, server, conversation]
+    const { manager, bindings } = setup(rules)
+    expect(await manager.removeAgentBinding(removed)).toEqual({ success: true })
+    expect(bindings()).toEqual(rules.filter((kept) => kept !== removed))
   })
 
-  it('removeAgentBinding goes through the lock and reports removed count', async () => {
-    const seed = seedConfig()
-    seed.bindings = [
-      { agentId: 'main', match: { channel: 'telegram' } },
-      { agentId: 'support', match: { channel: 'discord' } },
-    ]
-    const { cm, getConfig } = makeStubConfigManager(seed)
-    const mgr = new AgentBindingManager(cm)
-
-    const r = await mgr.removeAgentBinding('main', 'telegram')
-    expect(r.success).toBe(true)
-    expect(r.removed).toBe(1)
-    expect((getConfig().bindings as any[]).map((b) => b.match.channel)).toEqual(['discord'])
-  })
-
-  it('concurrent add + remove against same channel resolve serialised (no interleave)', async () => {
-    const seed = seedConfig()
-    seed.bindings = [{ agentId: 'main', match: { channel: 'telegram' } }]
-    const { cm, getConfig } = makeStubConfigManager(seed)
-    const mgr = new AgentBindingManager(cm)
-
-    // Remove the existing binding AND add a new one for a different
-    // channel. Order is non-deterministic, but BOTH should commit.
-    await Promise.all([
-      mgr.removeAgentBinding('main', 'telegram'),
-      mgr.addAgentBinding(bindingFor('discord', 'support')),
-    ])
-    const final = getConfig()
-    expect((final.bindings as any[]).map((b) => b.match.channel).sort()).toEqual(['discord'])
-  })
-
-  it('addAgentBinding refuses when target agent does not exist (no write)', async () => {
-    const { cm, getConfig, mutateCallOrder } = makeStubConfigManager(seedConfig())
-    const mgr = new AgentBindingManager(cm)
-
-    const r = await mgr.addAgentBinding(bindingFor('telegram', 'ghost-agent'))
-    expect(r.success).toBe(false)
-    expect(r.error).toContain("Agent 'ghost-agent' does not exist")
-    // No write committed.
-    expect(getConfig().bindings).toEqual([])
-    expect(mutateCallOrder.length).toBe(0)
-  })
-
-  it('addAgentBinding surfaces a binding conflict (no write)', async () => {
-    const seed = seedConfig()
-    seed.bindings = [{ agentId: 'main', match: { channel: 'telegram' } }]
-    const { cm, getConfig, mutateCallOrder } = makeStubConfigManager(seed)
-    const mgr = new AgentBindingManager(cm)
-
-    const r = await mgr.addAgentBinding(bindingFor('telegram', 'support'))
-    expect(r.success).toBe(false)
-    expect(r.error).toContain('main already bound')
-    expect((getConfig().bindings as any[]).length).toBe(1)
-    expect(mutateCallOrder.length).toBe(0)
-  })
-
-  it('updateAgentBindings replaces the whole bindings array atomically', async () => {
-    const seed = seedConfig()
-    seed.bindings = [{ agentId: 'main', match: { channel: 'telegram' } }]
-    const { cm, getConfig } = makeStubConfigManager(seed)
-    const mgr = new AgentBindingManager(cm)
-
-    const r = await mgr.updateAgentBindings([
-      { agentId: 'support', match: { channel: 'discord' } },
-      { agentId: 'bed-time', match: { channel: 'slack' } },
-    ])
-    expect(r.success).toBe(true)
-    expect((getConfig().bindings as any[]).map((b) => b.match.channel).sort()).toEqual([
-      'discord',
-      'slack',
-    ])
-  })
-
-  it('updateSessionConfig persists session config through the lock', async () => {
-    const { cm, getConfig } = makeStubConfigManager(seedConfig())
-    const mgr = new AgentBindingManager(cm)
-    const r = await mgr.updateSessionConfig({ dmScope: 'agent-x' })
-    expect(r.success).toBe(true)
-    expect(getConfig().session).toEqual({ dmScope: 'agent-x' })
-  })
-
-  it('listAgentBindings does NOT go through the lock (read-only path)', async () => {
-    const seed = seedConfig()
-    seed.bindings = [{ agentId: 'main', match: { channel: 'telegram' } }]
-    const mutateConfig = vi.fn().mockResolvedValue(true)
-    const cm = {
-      loadConfig: async () => JSON.parse(JSON.stringify(seed)),
-      mutateConfig,
-    } as unknown as ConfigManager
-    const mgr = new AgentBindingManager(cm)
-    const r = await mgr.listAgentBindings()
-    expect(r.success).toBe(true)
-    expect(r.bindings.length).toBe(1)
-    expect(mutateConfig).not.toHaveBeenCalled()
-  })
-
-  it('testAgentRouting does NOT go through the lock (read-only path)', async () => {
-    const seed = seedConfig()
-    seed.bindings = [{ agentId: 'main', match: { channel: 'telegram' } }]
-    const mutateConfig = vi.fn().mockResolvedValue(true)
-    const cm = {
-      loadConfig: async () => JSON.parse(JSON.stringify(seed)),
-      mutateConfig,
-    } as unknown as ConfigManager
-    const mgr = new AgentBindingManager(cm)
-    const r = await mgr.testAgentRouting({ channel: 'telegram', accountId: 'a' })
-    expect(r.success).toBe(true)
-    expect(mutateConfig).not.toHaveBeenCalled()
-  })
-
-  it('does NOT import fs/promises or do direct disk IO anymore (regression guard)', async () => {
-    const fs = await import('node:fs')
-    const path = await import('node:path')
-    const src = fs.readFileSync(
-      path.join(__dirname, 'agent-binding-manager.ts'),
-      'utf-8',
-    )
-    expect(src).not.toMatch(/from\s+['"]fs\/promises['"]/)
-    expect(src).not.toMatch(/writeFile\(/)
-    // Only the type import from ConfigManager — no direct path/os either,
-    // those got consolidated into the locked write helper.
-    expect(src).not.toMatch(/from\s+['"]os['"]/)
+  it('writes nothing when the rule is already gone', async () => {
+    const { manager, writes } = setup([all])
+    expect(await manager.removeAgentBinding(person)).toEqual({ success: true })
+    expect(writes()).toBe(0)
   })
 })

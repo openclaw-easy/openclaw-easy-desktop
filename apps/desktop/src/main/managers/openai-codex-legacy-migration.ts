@@ -49,6 +49,7 @@
 
 import * as fs from 'fs'
 import * as path from 'path'
+import { PRIVATE_FILE } from './private-files'
 
 const LEGACY_PROVIDER = 'openai-codex'
 const CANONICAL_PROVIDER = 'openai'
@@ -299,7 +300,7 @@ function migrateJsonFile(
     // skip silently: it means this migration ran earlier and we'd just
     // clobber the original state with a partially-already-migrated one.
     if (!fs.existsSync(backupPath)) {
-      fs.writeFileSync(backupPath, raw, 'utf8')
+      fs.writeFileSync(backupPath, raw, { encoding: 'utf8', mode: PRIVATE_FILE })
     }
   } catch (err) {
     logger?.addLog(
@@ -311,7 +312,7 @@ function migrateJsonFile(
   const nextRaw = JSON.stringify(parsed, null, 2)
   try {
     const tmpPath = `${filePath}.openai-codex-fix.tmp`
-    fs.writeFileSync(tmpPath, nextRaw, 'utf8')
+    fs.writeFileSync(tmpPath, nextRaw, { encoding: 'utf8', mode: PRIVATE_FILE })
     fs.renameSync(tmpPath, filePath)
   } catch (err) {
     logger?.addLog(

@@ -38,11 +38,3 @@ export function getDevOpenClawSpawn(): DevOpenClawSpawn {
     `Dev OpenClaw build missing: ${path.join(repoRoot, 'dist', 'entry.js')} — run "pnpm run build" at the repo root first.`
   )
 }
-
-/**
- * True when `runtime` is a bare PATH-resolved name ('node') rather than an
- * absolute/relative file path — existence diagnostics must skip those.
- */
-export function isPathResolvedRuntime(runtime: string): boolean {
-  return !runtime.includes(path.sep)
-}

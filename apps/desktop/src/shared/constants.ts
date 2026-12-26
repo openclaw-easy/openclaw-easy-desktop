@@ -4,13 +4,8 @@
  */
 export const DEFAULT_GATEWAY_PORT = 18789
 
-/**
- * ClawHub skill registry base URL. Used by SkillsManager for direct API
- * access (search) and as the `registry` field written into each installed
- * skill's `.clawhub/origin.json`. Backend handlers use the same host;
- * see `skills-cache.ts` / `skills-download.ts`.
- */
-export const CLAWHUB_BASE_URL = 'https://clawhub.ai'
+/** The main assistant's main conversation. */
+export const MAIN_SESSION = 'agent:main:main'
 
 /**
  * Per-message character cap on chat input. A UX guard that stops the user

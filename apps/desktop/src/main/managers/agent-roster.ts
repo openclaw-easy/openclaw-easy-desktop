@@ -22,6 +22,8 @@
  */
 
 /** A roster entry in array form: the keyed-map value plus its id. */
+import { getPrimaryModel } from '../../shared/modelRef'
+
 export type AgentEntry = { id: string; [key: string]: any }
 
 function rosterContainer(config: any): any {
@@ -59,8 +61,24 @@ export function getAgent(config: any, agentId: string): AgentEntry | undefined {
   return listAgents(config).find((entry) => entry.id === agentId)
 }
 
-export function hasAgent(config: any, agentId: string): boolean {
-  return getAgent(config, agentId) !== undefined
+/** The agents the Gateway runs. Without a roster that is one agent called "main". */
+export function runningAgents(config: any): AgentEntry[] {
+  const agents = listAgents(config)
+  return agents.length > 0 ? agents : [{ id: 'main' }]
+}
+
+/**
+ * The model that an agent uses. As in the Gateway, an agent with its own model
+ * does not get the fallbacks of the default model.
+ */
+export function agentModel(config: any, agentId: string): { primary?: string; fallbacks: string[] } {
+  const agent = getAgent(config, agentId)
+  const defaults = config?.agents?.defaults
+  const own = getPrimaryModel(agent)
+  return {
+    primary: own ?? getPrimaryModel(defaults),
+    fallbacks: agent?.model?.fallbacks ?? (own ? [] : (defaults?.model?.fallbacks ?? [])),
+  }
 }
 
 /**
@@ -96,14 +114,6 @@ export function ensureAgent(config: any, agentId: string): Record<string, any> {
     entries[agentId] = {}
   }
   return entries[agentId]
-}
-
-/** Removes an agent. Returns true when something was actually removed. */
-export function deleteAgent(config: any, agentId: string): boolean {
-  const entries = ensureCanonicalRoster(config)
-  if (!(agentId in entries)) return false
-  delete entries[agentId]
-  return true
 }
 
 /**

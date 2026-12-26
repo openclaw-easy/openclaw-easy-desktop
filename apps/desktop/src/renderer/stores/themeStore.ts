@@ -26,12 +26,12 @@ function applyResolved(resolved: ResolvedTheme) {
 
 const electron = (): any => (typeof window !== 'undefined' ? (window as any).electronAPI : undefined)
 
+const systemPrefersDark = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+
 export const useThemeStore = create<ThemeState>((set, get) => ({
   mode: 'system',
-  resolved: 'light',
-  systemPrefersDark: typeof window !== 'undefined'
-    ? window.matchMedia('(prefers-color-scheme: dark)').matches
-    : false,
+  resolved: resolveTheme('system', systemPrefersDark),
+  systemPrefersDark,
 
   setMode: async (mode) => {
     const resolved = resolveTheme(mode, get().systemPrefersDark)

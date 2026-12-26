@@ -6,18 +6,13 @@
  * profiles there OUTRANK `models.providers.<id>.apiKey` in openclaw.json.
  * The legacy JSON files (~/.openclaw/auth-profiles.json, agents/main/auth.json)
  * were one-time-migrated into SQLite (doctor migration receipts) and are never
- * re-read, so writing them is a silent no-op — that dead path left a stale
- * key under `<provider>:default` that the gateway kept sending (HTTP 401 on
- * every reply).
+ * re-read, so writing them is a silent no-op.
  *
  * The only supported external write path into the SQLite store is the CLI:
- *   openclaw models auth --agent main paste-api-key (provider API keys)
+ *   openclaw models auth --agent main paste-api-key
  * It reads the secret from piped stdin when not a TTY, so the secret never
  * appears in argv (visible via `ps`) or spawn diagnostics logs.
  */
-
-/** BYOK: store the user's provider API key. */
-export type AuthProfileSyncRequest = { kind: 'byok-api-key'; provider: string; apiKey: string }
 
 export interface AuthProfileSyncCommand {
   args: string[]
@@ -34,7 +29,7 @@ export interface AuthProfileSyncCommand {
  * upsert atomically replaces a wrong credential instead of leaving it ranked
  * first.
  */
-export function buildAuthProfileSyncCommand(req: AuthProfileSyncRequest): AuthProfileSyncCommand | null {
+export function buildAuthProfileSyncCommand(req: { provider: string; apiKey: string }): AuthProfileSyncCommand | null {
   const apiKey = req.apiKey.trim()
   const provider = req.provider.trim()
   if (!apiKey || !provider) return null

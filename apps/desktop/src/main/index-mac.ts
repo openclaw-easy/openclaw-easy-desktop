@@ -47,6 +47,6 @@ export function setupMacDockIcon(lobsterDockIconPath: string): void {
   if (!app.isReady()) { return }
   const dockNativeImage = nativeImage.createFromPath(lobsterDockIconPath)
   if (!dockNativeImage.isEmpty()) {
-    app.dock.setIcon(dockNativeImage)
+    app.dock?.setIcon(dockNativeImage)
   }
 }

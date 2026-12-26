@@ -29,7 +29,7 @@ export function isSafeWorkspaceDir(dir: unknown): dir is string {
   const resolved = resolve(dir)
   const home = resolve(homedir())
   // Inside home (or home itself). `home + sep` prevents a sibling like
-  // `/Users/xinru-evil` from passing a naive prefix check.
+  // `/Users/alice-evil` from passing a naive prefix check.
   if (resolved !== home && !resolved.startsWith(home + sep)) return false
   try {
     return statSync(resolved).isDirectory()

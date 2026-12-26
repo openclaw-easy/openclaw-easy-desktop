@@ -12,11 +12,6 @@ export default defineConfig({
           entryFileNames: '[name].js'
         }
       }
-    },
-    resolve: {
-      alias: {
-        '@moltbot-easy/shared': resolve('../../packages/shared/dist/index.js')
-      }
     }
   },
   preload: {
@@ -28,20 +23,22 @@ export default defineConfig({
           entryFileNames: '[name].js'
         }
       }
-    },
-    resolve: {
-      alias: {
-        '@moltbot-easy/shared': resolve('../../packages/shared/dist/index.js')
-      }
     }
   },
   renderer: {
     resolve: {
       alias: {
-        '@': resolve('src/renderer'),
-        '@moltbot-easy/shared': resolve('../../packages/shared/dist/index.js')
+        '@': resolve('src/renderer')
       }
     },
-    plugins: [react()]
+    plugins: [
+      react(),
+      {
+        // The development server adds an inline script to the page.
+        name: 'allow-inline-script-in-development',
+        apply: 'serve',
+        transformIndexHtml: (html) => html.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")
+      }
+    ]
   }
 })

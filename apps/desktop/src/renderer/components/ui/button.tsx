@@ -1,73 +1,100 @@
-import * as React from "react"
-import { Slot } from "@radix-ui/react-slot"
-import { cva, type VariantProps } from "class-variance-authority"
+import * as React from 'react'
+import { cva, type VariantProps } from 'class-variance-authority'
+import { Loader2, type LucideIcon } from 'lucide-react'
+import { cn } from '../../lib/utils'
 
-import { cn } from "../../lib/utils"
-
-// Base classes carry the glass-glow motion system:
-//   - press-pulse:  scale-down + coral glow ring on :active
-//   - ripple-glow:  one-shot radial glow centered on the click
-//   - transition-* on transform / shadow / colors so hover lift &
-//     active spring-back read smoothly
-// Variants layer their colors + variant-specific hover treatment on top.
-const buttonVariants = cva(
+const buttonStyles = cva(
   [
-    "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium",
-    "ring-offset-background",
-    "press-pulse ripple-glow",
-    "transition-[background-color,border-color,color,box-shadow,transform] duration-150",
-    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-    "disabled:pointer-events-none disabled:opacity-50",
-  ].join(" "),
+    'inline-flex shrink-0 items-center justify-center rounded-ctl border text-center font-semibold leading-tight',
+    'transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 aria-busy:opacity-80',
+  ],
   {
     variants: {
       variant: {
-        // Default = brand-coral primary. Hover lifts slightly + adds
-        // a coral glow halo; active state cancels the lift.
-        default:
-          "bg-primary text-primary-foreground hover:bg-primary/90 hover:-translate-y-px hover:shadow-glow active:translate-y-0",
-        destructive:
-          "bg-destructive text-destructive-foreground hover:bg-destructive/90 hover:-translate-y-px hover:shadow-[0_0_18px_rgba(220,38,38,0.30)] active:translate-y-0",
-        outline:
-          "border border-input bg-background hover:bg-accent hover:text-accent-foreground hover:border-ring/50 hover:shadow-glow",
-        secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80 hover:-translate-y-px hover:shadow-soft-md active:translate-y-0",
-        ghost:
-          "hover:bg-accent hover:text-accent-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
+        primary: 'border-transparent bg-coral text-coral-ink enabled:hover:bg-coral-hover',
+        secondary: 'border-edge bg-card text-ink enabled:hover:bg-well',
+        quiet: 'border-transparent text-body enabled:hover:bg-edge/15 enabled:hover:text-ink',
+        danger: 'border-transparent bg-bad-solid text-white enabled:hover:brightness-110',
+        quietDanger: 'border-transparent text-bad enabled:hover:bg-bad-tint',
       },
       size: {
-        default: "h-10 px-4 py-2",
-        sm: "h-9 rounded-md px-3",
-        lg: "h-11 rounded-md px-8",
-        icon: "h-10 w-10",
+        sm: 'min-h-8 gap-1.5 px-3 py-1 text-sm',
+        md: 'min-h-[38px] gap-2 px-4 py-1.5 text-sm',
+        lg: 'min-h-[46px] gap-2.5 px-6 py-2 text-base',
       },
     },
-    defaultVariants: {
-      variant: "default",
-      size: "default",
-    },
-  }
+    defaultVariants: { variant: 'secondary', size: 'md' },
+  },
 )
 
-export interface ButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {
-  asChild?: boolean
+interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonStyles> {
+  icon?: LucideIcon
+  /** Shows that the button's work is going on, and takes no more clicks. */
+  busy?: boolean
 }
 
-const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, ...props }, ref) => {
-    const Comp = asChild ? Slot : "button"
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
+  ({ className, variant, size, icon, busy = false, disabled, children, type = 'button', ...props }, ref) => {
+    const Icon = busy ? Loader2 : icon
     return (
-      <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
+      <button
         ref={ref}
+        type={type}
+        disabled={disabled || busy}
+        aria-busy={busy || undefined}
+        className={cn(buttonStyles({ variant, size }), className)}
         {...props}
-      />
+      >
+        {Icon && <Icon aria-hidden className={cn('shrink-0', size === 'lg' ? 'h-5 w-5' : 'h-4 w-4', busy && 'animate-spin')} />}
+        {children}
+      </button>
     )
-  }
+  },
 )
-Button.displayName = "Button"
+Button.displayName = 'Button'
 
-export { Button, buttonVariants }
+interface IconButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'title' | 'children'> {
+  icon: LucideIcon
+  /** What the button does; also its tooltip. */
+  label: string
+  /** The tooltip, when the label also says what the button belongs to. */
+  tooltip?: string
+  danger?: boolean
+  busy?: boolean
+}
+
+export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
+  ({ icon, label, tooltip = label, danger, busy = false, disabled, className, type = 'button', ...props }, ref) => {
+    const Icon = busy ? Loader2 : icon
+    return (
+      <button
+        ref={ref}
+        type={type}
+        aria-label={label}
+        title={tooltip}
+        disabled={disabled || busy}
+        className={cn(
+          'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-ctl text-soft transition-colors duration-150',
+          'disabled:cursor-not-allowed disabled:opacity-45',
+          danger ? 'enabled:hover:bg-bad-tint enabled:hover:text-bad' : 'enabled:hover:bg-edge/15 enabled:hover:text-ink',
+          className,
+        )}
+        {...props}
+      >
+        <Icon aria-hidden className={cn('h-[18px] w-[18px]', busy && 'animate-spin')} />
+      </button>
+    )
+  },
+)
+IconButton.displayName = 'IconButton'
+
+/** An action inside a sentence, or a small jump to another page. */
+export function TextButton({ className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      className={cn('rounded text-left font-semibold text-sea underline-offset-2 hover:underline disabled:opacity-45', className)}
+      {...props}
+    />
+  )
+}

@@ -1,61 +1,73 @@
-import { test, expect } from "@playwright/test";
-import { launchDesktop, waitForDashboard, openSettings, assertNoNewErrors } from "./fixtures";
-
-// Tier 3a — Settings / preferences. SettingsManager persists user choices
-// to app.getPath('userData')/settings.json. Tests assert:
-//   - Settings panel opens from the sidebar footer
-//   - core toggles (minimize-to-tray, start-on-boot, auto-update, language)
-//     are present
-//   - toggling a switch updates DOM state (functional change)
-//
-// Persistence across-restart is asserted in a separate test that disposes
-// and re-launches with the SAME --user-data-dir.
+import { expect, goToSection, test } from "./fixtures";
 
 test.describe("Settings", () => {
-  test("Settings panel opens and exposes core toggles", async () => {
-    const ctx = await launchDesktop();
-    try {
-      await waitForDashboard(ctx.page);
-      const startConsole = ctx.consoleErrors.length;
-      const startPage = ctx.pageErrors.length;
+  test("keeps a changed setting and the language", async ({ desktop }) => {
+    await goToSection(desktop.page, "Settings");
+    const updates = desktop.page.getByRole("switch", { name: "Look for updates automatically" });
+    await expect(updates).toBeChecked();
+    await updates.click();
+    await expect(updates).not.toBeChecked();
+    await desktop.page.getByLabel("Language", { exact: true }).selectOption("Deutsch");
+    await expect(desktop.page.getByRole("heading", { name: "Einstellungen", exact: true })).toBeVisible();
 
-      await openSettings(ctx.page);
-
-      // At least one of the known user-facing settings should appear.
-      const bodyText = (await ctx.page.locator("body").textContent()) ?? "";
-      expect(bodyText).toMatch(
-        /minimize.*tray|start.*boot|auto.?update|language|theme|notification|telemetry/i,
-      );
-
-      const failures = assertNoNewErrors(ctx, startConsole, startPage);
-      expect(failures, failures.join(" | ")).toEqual([]);
-    } finally {
-      await ctx.dispose();
-    }
+    await desktop.page.getByLabel("Sprache", { exact: true }).selectOption("English");
+    await desktop.relaunch();
+    await goToSection(desktop.page, "Settings");
+    await expect(
+      desktop.page.getByRole("switch", { name: "Look for updates automatically" }),
+    ).not.toBeChecked();
   });
 
-  test("Theme toggle from sidebar footer changes the document state", async () => {
-    const ctx = await launchDesktop();
-    try {
-      await waitForDashboard(ctx.page);
-      // The Sidebar.tsx footer has a 3-option theme picker (System/Light/Dark)
-      // each with an aria-label of its label text.
-      const darkBtn = ctx.page.getByRole("button", { name: /^dark$/i }).first();
-      await darkBtn.waitFor({ state: "visible", timeout: 5_000 });
-      await darkBtn.click();
-      // The themeStore writes data-theme on the root and the dark class.
-      await ctx.page.waitForFunction(
-        () => {
-          const html = document.documentElement;
-          return (
-            html.classList.contains("dark") ||
-            html.getAttribute("data-theme") === "dark"
-          );
-        },
-        { timeout: 5_000 },
-      );
-    } finally {
-      await ctx.dispose();
+  test("switches to the dark theme and stays there", async ({ desktop }) => {
+    const root = () => desktop.page.locator("html");
+    const theme = (name: string) =>
+      desktop.page.getByRole("radiogroup", { name: "Appearance" }).getByRole("radio", { name, exact: true });
+    await goToSection(desktop.page, "Settings");
+    await theme("Light").click();
+    await expect(root()).not.toHaveClass(/dark/);
+    await theme("Dark").click();
+    await expect(root()).toHaveClass(/dark/);
+    await desktop.relaunch();
+    await goToSection(desktop.page, "Settings");
+    await expect(theme("Dark")).toBeChecked();
+    await expect(root()).toHaveClass(/dark/);
+  });
+
+  test("has a switch only for what this build can do", async ({ desktop: { page } }) => {
+    await goToSection(page, "Settings");
+    await expect(page.getByRole("switch")).toHaveCount(3);
+    for (const name of ["Start with the computer", "Keep running when the window is closed", "Look for updates automatically"]) {
+      await expect(page.getByRole("switch", { name })).toBeVisible();
     }
+  });
+});
+
+test.describe("Updates", () => {
+  test("announces a new version until the user says later", async ({ desktop: { app, page } }) => {
+    const banner = page.getByText("OpenClaw Easy v2099.1.1 is available");
+    await expect(banner).toBeHidden();
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0].webContents.send("app:update-available", {
+        hasUpdate: true,
+        latestVersion: "2099.1.1",
+        releaseDate: "2099-01-01",
+      });
+    });
+    await expect(banner).toBeVisible();
+    await page.getByRole("button", { name: "Later" }).click();
+    await expect(banner).toBeHidden();
+  });
+
+  test.describe("after an update", () => {
+    test.use({ desktopSettings: { lastSeenWhatsNewVersion: "2026.1.1" } });
+
+    test("shows once what is new", async ({ desktop }) => {
+      const news = () => desktop.page.getByRole("dialog", { name: "What's new" });
+      await expect(news()).toBeVisible();
+      await desktop.page.getByRole("button", { name: "Continue" }).click();
+      await expect(news()).toBeHidden();
+      await desktop.relaunch();
+      await expect(news()).toBeHidden();
+    });
   });
 });

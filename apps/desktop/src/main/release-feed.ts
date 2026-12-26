@@ -12,8 +12,16 @@ const RELEASES_API_URL =
 export interface LatestRelease {
   version: string
   releaseDate?: string
-  /** Asset filename → browser download URL. */
+  /** Download address for each kind of computer, as `mac-arm64`, `mac-x64`, `win-x64` and `linux-x64`. */
   downloads: Record<string, string>
+}
+
+/** The installers carry these endings, see `artifactName` in electron-builder.yml. */
+function computerFor(assetName: string): string | null {
+  if (assetName.endsWith('.dmg')) return assetName.includes('arm64') ? 'mac-arm64' : 'mac-x64'
+  if (assetName.endsWith('.exe')) return 'win-x64'
+  if (assetName.endsWith('.AppImage')) return 'linux-x64'
+  return null
 }
 
 /** Strips the leading `v` GitHub tags conventionally carry. */
@@ -39,9 +47,8 @@ export async function fetchLatestRelease(): Promise<LatestRelease> {
 
   const downloads: Record<string, string> = {}
   for (const asset of data.assets ?? []) {
-    if (asset?.name && asset?.browser_download_url) {
-      downloads[asset.name] = asset.browser_download_url
-    }
+    const computer = asset?.name && computerFor(asset.name)
+    if (computer && asset.browser_download_url) downloads[computer] = asset.browser_download_url
   }
 
   return {

@@ -48,6 +48,8 @@ mac:
         - arm64
   icon: resources/icons/icon.icns
   category: public.app-category.productivity
+  # The bundled Node needs macOS 13.5, Electron itself 13.0.
+  minimumSystemVersion: "13.5"
   identity: null  # Set your Apple Developer identity for code signing
   notarize: false
   hardenedRuntime: false
@@ -118,7 +120,6 @@ nsis:
 # Build configuration
 electronDownload:
   cache: .cache/electron
-  mirror: https://npmmirror.com/mirrors/electron/
 
 npmRebuild: false
 buildDependenciesFromSource: false

@@ -1,222 +1,102 @@
-export interface SttConfig {
-  provider: 'local' | 'openai' | 'google'
-  openaiApiKey?: string
-  googleApiKey?: string
-  localEndpoint?: string  // e.g. 'http://localhost:8000'
-  localModel?: string     // e.g. 'Systran/faster-whisper-large-v3'
+import type { AppProviderConfig } from '../../shared/appConfig'
+import type { SpeechResult } from '../../shared/speech'
+
+export type SttConfig = NonNullable<AppProviderConfig['stt']>
+
+const TIMEOUT_MS = 30_000
+const DEFAULT_LOCAL_ENDPOINT = 'http://127.0.0.1:8000'
+
+/** Google does not detect the language by itself. */
+const GOOGLE_LANGUAGES: Record<string, string> = {
+  en: 'en-US',
+  de: 'de-DE',
+  es: 'es-ES',
+  pt: 'pt-BR',
+  ja: 'ja-JP',
+  zh: 'cmn-Hans-CN',
 }
 
-interface TranscribeResult {
-  success: boolean
-  transcript?: string
-  error?: string
+/** Null when there is nothing that could turn speech into text. */
+export function chooseSpeechService({ stt, byok }: AppProviderConfig, managedServerPort: number | null): SttConfig | null {
+  const ownServer = managedServerPort ? `http://127.0.0.1:${managedServerPort}` : undefined
+  if (!stt?.provider) {
+    const openaiApiKey = byok?.apiKeys?.openai
+    if (openaiApiKey) return { provider: 'openai', openaiApiKey }
+    return ownServer ? { provider: 'local', localEndpoint: ownServer } : null
+  }
+  if (stt.provider === 'openai') return stt.openaiApiKey ? stt : null
+  if (stt.provider === 'google') return stt.googleApiKey ? stt : null
+  // Old settings files call it `ollama`.
+  return { ...stt, provider: 'local', localEndpoint: stt.localEndpoint || ownServer || DEFAULT_LOCAL_ENDPOINT }
 }
 
-const DEFAULT_LOCAL_ENDPOINT = 'http://localhost:8000'
-
-/**
- * Speech-to-Text manager that sends audio to configurable backends.
- * Runs in the main process to avoid CORS and keep API keys secure.
- */
+/** Runs in the main process, so that keys stay out of the window. */
 export class SttManager {
-  async transcribe(audioBuffer: Buffer, config: SttConfig): Promise<TranscribeResult> {
-    switch (config.provider) {
-      case 'openai':
-        return this.transcribeOpenAI(audioBuffer, config.openaiApiKey)
-      case 'google':
-        return this.transcribeGoogle(audioBuffer, config.googleApiKey)
-      case 'local':
-        return this.transcribeLocal(audioBuffer, config.localEndpoint, config.localModel)
-      default:
-        return { success: false, error: `Unknown STT provider: ${config.provider}` }
+  async transcribe(audio: Buffer, config: SttConfig, language: string): Promise<SpeechResult> {
+    try {
+      const response = await this.ask(audio, config, language)
+      if (!response.ok) return refusal(response.status, await response.text())
+      return { transcript: (await this.words(response, config)).trim() }
+    } catch (error) {
+      const { name, cause } = error as Error & { cause?: { code?: string } }
+      console.error(`[SttManager] ${config.provider} did not answer:`, name, cause?.code ?? '')
+      return { problem: 'unreachable' }
     }
   }
 
-  /**
-   * OpenAI Whisper API — POST multipart form to /v1/audio/transcriptions
-   */
-  private async transcribeOpenAI(audioBuffer: Buffer, apiKey?: string): Promise<TranscribeResult> {
-    if (!apiKey) {
-      return { success: false, error: 'OpenAI API key not configured. Set it up in AI Config > Voice.' }
-    }
-
-    try {
-      const boundary = `----FormBoundary${Date.now()}`
-      const parts: Buffer[] = []
-
-      parts.push(Buffer.from(
-        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.webm"\r\nContent-Type: audio/webm\r\n\r\n`
-      ))
-      parts.push(audioBuffer)
-      parts.push(Buffer.from('\r\n'))
-
-      parts.push(Buffer.from(
-        `--${boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-1\r\n`
-      ))
-
-      parts.push(Buffer.from(
-        `--${boundary}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\ntext\r\n`
-      ))
-
-      parts.push(Buffer.from(`--${boundary}--\r\n`))
-
-      const body = Buffer.concat(parts)
-
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 30_000)
-
-      const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+  private ask(audio: Buffer, config: SttConfig, language: string): Promise<Response> {
+    const signal = AbortSignal.timeout(TIMEOUT_MS)
+    if (config.provider === 'google') {
+      return fetch(`https://speech.googleapis.com/v1/speech:recognize?key=${config.googleApiKey}`, {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        },
-        body,
-        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: {
+            encoding: 'WEBM_OPUS',
+            sampleRateHertz: 48000,
+            languageCode: GOOGLE_LANGUAGES[language] ?? GOOGLE_LANGUAGES.en,
+            enableAutomaticPunctuation: true,
+          },
+          audio: { content: audio.toString('base64') },
+        }),
+        signal,
       })
-      clearTimeout(timeout)
-
-      if (!response.ok) {
-        const errorText = await response.text()
-        console.error('[SttManager] OpenAI error:', response.status, errorText)
-        return { success: false, error: `OpenAI API error (${response.status}): ${errorText}` }
-      }
-
-      const transcript = (await response.text()).trim()
-      return { success: true, transcript }
-    } catch (err: any) {
-      console.error('[SttManager] OpenAI transcription failed:', err)
-      if (err.name === 'AbortError') {
-        return { success: false, error: 'OpenAI API request timed out after 30 seconds' }
-      }
-      return { success: false, error: err.message || 'Failed to reach OpenAI API' }
     }
+
+    const body = new FormData()
+    body.append('file', new Blob([new Uint8Array(audio)], { type: 'audio/webm' }), 'audio.webm')
+    if (config.provider === 'openai') {
+      body.append('model', 'whisper-1')
+      body.append('response_format', 'text')
+      const headers = { Authorization: `Bearer ${config.openaiApiKey}` }
+      return fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers, body, signal })
+    }
+    if (config.localModel) body.append('model', config.localModel)
+    // Most local servers listen on IPv4 only, and `localhost` means IPv6 first.
+    const server = (config.localEndpoint || DEFAULT_LOCAL_ENDPOINT).replace(/\/+$/, '').replace('://localhost', '://127.0.0.1')
+    return fetch(`${server}/v1/audio/transcriptions`, { method: 'POST', body, signal })
   }
 
-  /**
-   * Google Cloud Speech-to-Text v1 — POST base64-encoded audio
-   */
-  private async transcribeGoogle(audioBuffer: Buffer, apiKey?: string): Promise<TranscribeResult> {
-    if (!apiKey) {
-      return { success: false, error: 'Google Cloud API key not configured. Set it up in AI Config > Voice.' }
-    }
-
-    try {
-      const body = JSON.stringify({
-        config: {
-          encoding: 'WEBM_OPUS',
-          sampleRateHertz: 48000,
-          languageCode: 'en-US',
-          enableAutomaticPunctuation: true,
-        },
-        audio: {
-          content: audioBuffer.toString('base64'),
-        },
-      })
-
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 30_000)
-
-      const response = await fetch(
-        `https://speech.googleapis.com/v1/speech:recognize?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body,
-          signal: controller.signal,
-        }
-      )
-      clearTimeout(timeout)
-
-      if (!response.ok) {
-        const errorText = await response.text()
-        console.error('[SttManager] Google error:', response.status, errorText)
-        if (response.status === 403 && errorText.includes('SERVICE_DISABLED')) {
-          return { success: false, error: 'Google Cloud Speech-to-Text API is not enabled. Enable it in your GCP Console and retry.' }
-        }
-        if (response.status === 403) {
-          return { success: false, error: 'Google API key lacks permission for Speech-to-Text. Check your GCP project settings.' }
-        }
-        return { success: false, error: `Google API error (${response.status}): ${errorText.slice(0, 200)}` }
-      }
-
-      const json = await response.json() as any
-      const transcript = json.results
-        ?.map((r: any) => r.alternatives?.[0]?.transcript)
-        .filter(Boolean)
-        .join(' ')
-        .trim() || ''
-
-      return { success: true, transcript }
-    } catch (err: any) {
-      console.error('[SttManager] Google transcription failed:', err)
-      if (err.name === 'AbortError') {
-        return { success: false, error: 'Google Speech API request timed out after 30 seconds' }
-      }
-      return { success: false, error: err.message || 'Failed to reach Google Speech API' }
-    }
+  private async words(response: Response, { provider }: SttConfig): Promise<string> {
+    if (provider === 'openai') return response.text()
+    const answer: any = await response.json()
+    if (provider === 'local') return answer.text ?? ''
+    const parts: any[] = answer.results ?? []
+    return parts.map(({ alternatives }) => alternatives?.[0]?.transcript).filter(Boolean).join(' ')
   }
+}
 
-  /**
-   * Local Whisper server with OpenAI-compatible /v1/audio/transcriptions endpoint.
-   * Works with faster-whisper-server, whisper.cpp, LocalAI, etc.
-   */
-  private async transcribeLocal(audioBuffer: Buffer, endpoint?: string, model?: string): Promise<TranscribeResult> {
-    // Node fetch resolves "localhost" to ::1 (IPv6) first, but most local servers
-    // only bind to 0.0.0.0 (IPv4). Replace localhost with 127.0.0.1 to avoid ECONNREFUSED.
-    const baseUrl = (endpoint || DEFAULT_LOCAL_ENDPOINT).replace(/\/+$/, '').replace('://localhost', '://127.0.0.1')
-    const url = `${baseUrl}/v1/audio/transcriptions`
+function refusal(status: number, body: string): SpeechResult {
+  console.error('[SttManager] The speech service refused:', status)
+  if (body.includes('SERVICE_DISABLED')) return { problem: 'not-enabled' }
+  if (status === 401 || status === 403 || body.includes('API_KEY_INVALID')) return { problem: 'key-refused' }
+  return { problem: 'failed', detail: serviceMessage(body) ?? `${status} ${body.slice(0, 200)}` }
+}
 
-    try {
-      const boundary = `----FormBoundary${Date.now()}`
-      const parts: Buffer[] = []
-
-      parts.push(Buffer.from(
-        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.webm"\r\nContent-Type: audio/webm\r\n\r\n`
-      ))
-      parts.push(audioBuffer)
-      parts.push(Buffer.from('\r\n'))
-
-      if (model) {
-        parts.push(Buffer.from(
-          `--${boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n${model}\r\n`
-        ))
-      }
-
-      parts.push(Buffer.from(`--${boundary}--\r\n`))
-
-      const body = Buffer.concat(parts)
-
-      console.log(`[SttManager] Sending ${body.length} bytes to ${url}`)
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 30_000)
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        },
-        body,
-        signal: controller.signal,
-      })
-      clearTimeout(timeout)
-
-      if (!response.ok) {
-        const errorText = await response.text()
-        console.error('[SttManager] Local Whisper error:', response.status, errorText)
-        return { success: false, error: `Local Whisper error (${response.status}): ${errorText.slice(0, 200)}` }
-      }
-
-      const json = await response.json() as any
-      console.log('[SttManager] Local Whisper response:', JSON.stringify(json))
-      const transcript = (json.text || '').trim()
-      return { success: true, transcript }
-    } catch (err: any) {
-      console.error('[SttManager] Local Whisper transcription failed:', err)
-      if (err.code === 'ECONNREFUSED' || err.cause?.code === 'ECONNREFUSED') {
-        return { success: false, error: `Cannot connect to Whisper server at ${baseUrl}. Make sure it is running.` }
-      }
-      return { success: false, error: err.message || `Failed to reach Whisper server at ${baseUrl}` }
-    }
+function serviceMessage(body: string): string | undefined {
+  try {
+    return JSON.parse(body).error?.message
+  } catch {
+    return undefined
   }
 }

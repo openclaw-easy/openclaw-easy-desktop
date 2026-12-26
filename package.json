@@ -8,12 +8,12 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --filter ./apps/desktop dev",
-    "build": "pnpm --filter ./packages/shared build && pnpm --filter ./apps/desktop build",
+    "build": "pnpm --filter ./apps/desktop build",
     "package": "pnpm --filter ./apps/desktop package",
     "test": "pnpm --filter ./apps/desktop test",
     "test:e2e": "pnpm --filter ./apps/desktop test:e2e",
-    "lint": "pnpm --filter ./packages/shared --filter ./apps/desktop lint",
-    "format": "pnpm --filter ./packages/shared --filter ./apps/desktop format"
+    "lint": "pnpm --filter ./apps/desktop lint",
+    "format": "pnpm --filter ./apps/desktop format"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

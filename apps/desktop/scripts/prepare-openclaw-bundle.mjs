@@ -8,23 +8,30 @@
 //   - .github/workflows/build-windows-desktop.yml          (windows CI)
 //
 // Usage:
-//   node prepare-openclaw-bundle.mjs <workspace_dir> <dest_dir>
+//   node prepare-openclaw-bundle.mjs <workspace_dir> <dest_dir> <bun>
 //
 // Or via env (both forms supported; CLI wins if both given):
-//   WORKSPACE_DIR=...  DEST_DIR=...  node prepare-openclaw-bundle.mjs
+//   WORKSPACE_DIR=...  DEST_DIR=...  BUN=...  node prepare-openclaw-bundle.mjs
+//
+// <bun> is the bun we ship, in the build for this computer. It writes the lock file.
 //
 // Exits non-zero with a specific error before producing a partial bundle,
 // so any caller can rely on success == "bundle is ready to package".
 
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  isChannelPlugin,
+  mergePluginDependencies,
+  readBundledPlugins,
+} from "./lib/plugin-runtime-deps.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_DIR = path.dirname(SCRIPT_DIR);
 
-const [argWorkspace, argDest] = process.argv.slice(2);
+const [argWorkspace, argDest, argBun] = process.argv.slice(2);
 const WORKSPACE_DIR = path.resolve(
   argWorkspace ||
     process.env.WORKSPACE_DIR ||
@@ -35,6 +42,7 @@ const DEST_DIR = path.resolve(
     process.env.DEST_DIR ||
     path.join(DESKTOP_DIR, "installer-resources", "openclaw"),
 );
+const BUN = path.resolve(argBun || process.env.BUN || "");
 
 const log = (msg) => console.log(`[✓] ${msg}`);
 const info = (msg) => console.log(`[i] ${msg}`);
@@ -156,6 +164,7 @@ if (!fs.existsSync(TEMPLATES)) fatal(`${TEMPLATES} not found.`);
 if (!fs.existsSync(SKILLS)) fatal(`${SKILLS} not found.`);
 if (!fs.existsSync(OPENCLAW_MJS)) fatal(`${OPENCLAW_MJS} not found.`);
 if (!fs.existsSync(ROOT_PKG)) fatal(`${ROOT_PKG} not found.`);
+if (!fs.statSync(BUN, { throwIfNoEntry: false })?.isFile()) fatal(`bun not found at ${BUN}. Pass it as the third argument.`);
 
 // ── Layout the destination ───────────────────────────────────────────────────
 fs.mkdirSync(DEST_DIR, { recursive: true });
@@ -189,42 +198,22 @@ log(
   `dist/ copied (${humanSize(dirSize(path.join(DEST_DIR, "dist")))} incl. control-ui)`,
 );
 
-// ── 2. dist/extensions/ → extensions/ ────────────────────────────────────────
-// Plugins must come from dist/ (compiled JS + manifests), NOT the source
-// extensions/ tree. node_modules under each plugin is excluded to keep the
-// installer payload small — runtime deps are resolved through the bundled
-// root node_modules at first launch.
-info("Copying dist/extensions/ (compiled plugins)...");
-mirror(DIST_EXTENSIONS, path.join(DEST_DIR, "extensions"), {
-  excludeDirNames: ["node_modules"],
-});
-
-// Canary: a known stable plugin must have its compiled JS + manifest. If
-// this ever fails, the build pipeline regressed and a fresh installer
-// would crash on first launch.
-const discordIndex = path.join(DEST_DIR, "extensions", "discord", "index.js");
-const discordManifest = path.join(
-  DEST_DIR,
-  "extensions",
-  "discord",
-  "openclaw.plugin.json",
-);
-if (!fs.existsSync(discordIndex) || !fs.existsSync(discordManifest)) {
-  fatal(
-    `bundled extensions missing compiled JS or manifest.\n` +
-      `  Expected: ${discordIndex}\n` +
-      `  Expected: ${discordManifest}\n` +
-      `Did 'pnpm run build' actually populate dist/extensions/?`,
-  );
+// ── 2. Check the plugins ─────────────────────────────────────────────────────
+// OpenClaw switches these on by default, but we do not ship their packages, so they
+// could only show an error and make `doctor --fix` fail. OpenClaw leaves them out of its
+// own npm package too (`files` in the root package.json) and publishes them separately.
+// verify-bundle-install.mjs fails when another one belongs here.
+const LEFT_OUT_PLUGINS = ["acpx", "amazon-bedrock", "amazon-bedrock-mantle", "anthropic-vertex"];
+// Canary: a known stable plugin must have its compiled JS and manifest. If this
+// fails, the build regressed and a fresh installer would crash on first launch.
+const destExtensions = path.join(DEST_DIR, "dist", "extensions");
+for (const id of LEFT_OUT_PLUGINS) fs.rmSync(path.join(destExtensions, id), { recursive: true, force: true });
+for (const file of ["index.js", "openclaw.plugin.json"]) {
+  const expected = path.join(destExtensions, "discord", file);
+  if (!fs.existsSync(expected)) {
+    fatal(`bundled plugins are incomplete: ${expected} is missing. Did 'pnpm run build' fill dist/extensions/?`);
+  }
 }
-const pluginCount = fs
-  .readdirSync(path.join(DEST_DIR, "extensions"), { withFileTypes: true })
-  .filter((e) => e.isDirectory()).length;
-log(
-  `extensions/ copied (${humanSize(
-    dirSize(path.join(DEST_DIR, "extensions")),
-  )}, ${pluginCount} plugins)`,
-);
 
 // ── 3. skills/ ───────────────────────────────────────────────────────────────
 info("Copying skills/...");
@@ -295,6 +284,31 @@ while (pendingSiblings.length > 0) {
     });
   }
 }
+
+// ── 5a. Add the chat plugins' own packages to the payload manifest ───────────
+// Upstream lists baileys, @slack/bolt, discord-api-types, @larksuiteoapi/node-sdk
+// and @line/bot-sdk only in the plugins' manifests. With the root manifest alone
+// the user's `bun install` never fetched them, so WhatsApp, Slack, Discord,
+// Feishu and LINE could not load unless the computer had its own OpenClaw.
+// This must run before 5b and 5c: baileys is one of the patched packages.
+function addChannelPluginDeps(destDir) {
+  const manifestPath = path.join(destDir, "package.json");
+  const channels = readBundledPlugins(path.join(destDir, "dist", "extensions")).filter(isChannelPlugin);
+  if (channels.length === 0) {
+    fatal("no chat plugins found under dist/extensions — the bundle would not connect to any chat app");
+  }
+  let merged;
+  try {
+    merged = mergePluginDependencies(JSON.parse(fs.readFileSync(manifestPath, "utf8")), channels);
+  } catch (error) {
+    fatal(error.message);
+  }
+  fs.writeFileSync(manifestPath, JSON.stringify(merged.manifest, null, 2) + "\n");
+  return { channels: channels.map(({ id }) => id), added: merged.added };
+}
+
+const channelDeps = addChannelPluginDeps(DEST_DIR);
+log(`${channelDeps.channels.length} chat plugins add ${channelDeps.added.length} packages: ${channelDeps.added.join(", ")}`);
 
 // ── 5b. Vendor workspace-protocol dependencies ───────────────────────────────
 // The root manifest declares `workspace:*` runtime deps (@openclaw/ai,
@@ -407,6 +421,15 @@ function vendorPatchedDeps(destDir, workspaceDir) {
     version: m[2],
   }));
 
+  // pnpm links a package next to whoever declares it: the root or one plugin.
+  const installedDir = (name) =>
+    [
+      workspaceDir,
+      ...fs.readdirSync(path.join(workspaceDir, "extensions")).map((id) => path.join(workspaceDir, "extensions", id)),
+    ]
+      .map((owner) => path.join(owner, "node_modules", name))
+      .find((dir) => fs.existsSync(dir));
+
   const rootManifestPath = path.join(destDir, "package.json");
   const rootManifest = JSON.parse(fs.readFileSync(rootManifestPath, "utf8"));
   const vendored = [];
@@ -422,7 +445,9 @@ function vendorPatchedDeps(destDir, workspaceDir) {
     if (spec !== version) {
       fatal(`${name} is patched at ${version} but the shipped manifest asks for "${spec}" — the bundle would ship it unpatched`);
     }
-    const srcDir = fs.realpathSync(path.join(workspaceDir, "node_modules", name));
+    const linkedDir = installedDir(name);
+    if (!linkedDir) fatal(`patched dependency ${name}@${version} is not installed — run pnpm install`);
+    const srcDir = fs.realpathSync(linkedDir);
     const installed = JSON.parse(fs.readFileSync(path.join(srcDir, "package.json"), "utf8"));
     if (installed.version !== version) {
       fatal(`patched dependency ${name}@${version} is installed as ${installed.version} — run pnpm install`);
@@ -496,19 +521,41 @@ fs.writeFileSync(
 );
 log(`bundle-stamp.json written (commit ${stamp.commitShort || "?"}, ${stamp.platform})`);
 
-// ── 7. Strip lockfiles ───────────────────────────────────────────────────────
-// The bundled package.json is the workspace-root manifest; if a lockfile
-// from this dev tree leaks into the installer, `bun install` at runtime
-// will refuse or resolve against unexpected versions.
-for (const lock of ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb"]) {
-  const lockPath = path.join(DEST_DIR, lock);
-  if (fs.existsSync(lockPath)) fs.rmSync(lockPath, { force: true });
+// ── 7. Say who updates this installation ─────────────────────────────────────
+// OpenClaw reads this to refuse `openclaw update` and to point at the app instead.
+fs.writeFileSync(
+  path.join(DEST_DIR, "openclaw-install-owner.json"),
+  JSON.stringify(
+    {
+      schemaVersion: 1,
+      owner: "desktop-app",
+      displayName: "Openclaw Easy",
+      updateHint: "Update Openclaw Easy to update OpenClaw.",
+    },
+    null,
+    2,
+  ) + "\n",
+);
+
+// ── 8. Lock the packages ─────────────────────────────────────────────────────
+// The user's computer installs exactly the versions that were tested here, not
+// whatever was published since. Lock files of the workspace describe another
+// package.json, so only this one may be in the payload.
+for (const lock of ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"]) {
+  fs.rmSync(path.join(DEST_DIR, lock), { force: true });
 }
+const locked = spawnSync(BUN, ["install", "--lockfile-only", "--production"], {
+  cwd: DEST_DIR,
+  stdio: ["ignore", "ignore", "inherit"],
+});
+if (locked.status !== 0 || !fs.existsSync(path.join(DEST_DIR, "bun.lock"))) {
+  fatal(`bun could not lock the packages of the payload (exit ${locked.status}).`);
+}
+log("bun.lock written");
 
 // ── Summary ──────────────────────────────────────────────────────────────────
 console.log("");
 log("OpenClaw bundle prepared:");
 console.log(`  ${DEST_DIR}/dist                     ${humanSize(dirSize(path.join(DEST_DIR, "dist")))}`);
-console.log(`  ${DEST_DIR}/extensions               ${humanSize(dirSize(path.join(DEST_DIR, "extensions")))}`);
 console.log(`  ${DEST_DIR}/skills                   ${humanSize(dirSize(path.join(DEST_DIR, "skills")))}`);
 console.log(`  ${DEST_DIR}/docs/reference/templates ${humanSize(dirSize(path.join(DEST_DIR, "docs", "reference", "templates")))}`);

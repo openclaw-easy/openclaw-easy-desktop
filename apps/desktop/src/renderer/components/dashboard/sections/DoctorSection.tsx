@@ -1,450 +1,183 @@
-import React, { useState, useEffect, useRef } from "react";
-import { useTranslation } from 'react-i18next';
-import { Button } from "../../ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../ui/card";
-import {
-  AlertCircle,
-  CheckCircle,
-  Clock,
-  Loader2,
-  PlayCircle,
-  Shield,
-  StethoscopeIcon as Stethoscope,
-  Terminal,
-  XCircle,
-} from "lucide-react";
-import { cn } from "../../../lib/utils";
+import { useState } from 'react'
+import { FileArchive, Play, Stethoscope, Wrench } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import type { DoctorReport, RepairResult } from '../../../../shared/doctor'
+import { useAssistant } from '../../../contexts/AssistantContext'
+import { sentences } from '../../../lib/sentences'
+import { Button } from '../../ui/button'
+import { More } from '../../ui/disclosure'
+import { Notice, ToneIcon, type Tone } from '../../ui/notice'
+import { Page, Row, Rows } from '../../ui/page'
+import { Empty } from '../../ui/states'
+import { doctorAnswer, type DoctorAnswer } from '../doctorAnswer'
+import { startupMessage } from '../startupMessage'
 
-interface DoctorLogEntry {
-  timestamp: string;
-  level: 'info' | 'warning' | 'error' | 'success';
-  message: string;
-  /**
-   * Badge category — what's shown in the colored pill next to the
-   * timestamp. Should mirror the line's level so a warning-class line
-   * gets a yellow "WARNING" pill, not a red "PROBLEM" pill. The earlier
-   * fork conflated these into a single 'problem' type which produced
-   * misleading red badges for advisories like "skill missing optional
-   * config" or "skill needs `obsidian` binary".
-   */
-  type?: 'error' | 'warning' | 'fix' | 'preview' | 'status';
-}
+const LAST_RUN_KEY = 'doctorLastRun'
+const REPAIR_TONES: Record<RepairResult, Tone> = { repaired: 'ok', failed: 'bad', inUse: 'warn' }
 
-interface DoctorSectionProps {
-  colors: any;
-}
+export function DoctorSection() {
+  const { t, i18n } = useTranslation()
+  const { status, start } = useAssistant()
+  const [busy, setBusy] = useState<'checking' | 'repairing' | null>(null)
+  const [report, setReport] = useState<DoctorReport | null>(null)
+  const [repairResult, setRepairResult] = useState<RepairResult | null>(null)
+  const [supportFile, setSupportFile] = useState<'creating' | 'failed' | null>(null)
+  const [lastRun, setLastRun] = useState(() => localStorage.getItem(LAST_RUN_KEY))
 
-export function DoctorSection({ colors }: DoctorSectionProps) {
-  const { t } = useTranslation();
-  const [isRunning, setIsRunning] = useState(false);
-  const [logs, setLogs] = useState<DoctorLogEntry[]>([]);
-  const [lastRun, setLastRun] = useState<Date | null>(null);
-
-  // Load last run time from Electron config on mount
-  useEffect(() => {
-    window.electronAPI?.getConfig?.().then((config) => {
-      if (config?.doctorLastRun) {
-        setLastRun(new Date(config.doctorLastRun));
-      }
-    }).catch(() => {});
-  }, []);
-  const [summary, setSummary] = useState<{
-    /** True blockers (red ❌). */
-    problemsFound: number;
-    /** Yellow advisories — formerly conflated with problemsFound. */
-    warningsFound: number;
-    /** "Doctor changes" preview entries — fixes that --fix would apply. */
-    fixesPreviewed: number;
-    /** Repairs applied (only populated by `doctor --fix`). */
-    problemsFixed: number;
-    status: 'idle' | 'running' | 'success' | 'warning' | 'error';
-  }>({
-    problemsFound: 0,
-    warningsFound: 0,
-    fixesPreviewed: 0,
-    problemsFixed: 0,
-    status: 'idle',
-  });
-  const logContainerRef = useRef<HTMLDivElement>(null);
-
-  // Auto-scroll to bottom when new logs arrive
-  useEffect(() => {
-    if (logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-    }
-  }, [logs]);
-
-  const runDiagnostics = async () => {
-    setIsRunning(true);
-    setSummary(prev => ({ ...prev, status: 'running' }));
-    setLogs([]);
-
-    // Add initial log
-    const initialLog: DoctorLogEntry = {
-      timestamp: new Date().toISOString(),
-      level: 'info',
-      message: '🏥 Starting OpenClaw Doctor diagnostics...',
-      type: 'status'
-    };
-    setLogs([initialLog]);
-
+  const check = async () => {
+    setBusy('checking')
     try {
-      // Call the doctor command via electron API
-      const doctorOutput = await window.electronAPI?.runDoctor?.();
-
-      if (doctorOutput?.success) {
-        // Render the raw doctor output as structured log entries. The
-        // main-process parser is the source of truth for the counter
-        // badges — we no longer re-count in the renderer (that was the
-        // path that lit up "8 problems found" on a clean machine because
-        // every clack-panel bullet counted, regardless of warning vs
-        // error context). See managers/doctor-manager.ts:parseDoctorOutput.
-        renderDoctorLogs(doctorOutput.output, doctorOutput.errors);
-        const errors = doctorOutput.problemsFound ?? 0;
-        const warnings = doctorOutput.warningsFound ?? 0;
-        const previews = doctorOutput.fixesPreviewed ?? 0;
-        const fixed = doctorOutput.problemsFixed ?? 0;
-        setSummary({
-          problemsFound: errors,
-          warningsFound: warnings,
-          fixesPreviewed: previews,
-          problemsFixed: fixed,
-          status: errors > 0 ? 'error' : warnings > 0 ? 'warning' : 'success',
-        });
-      } else {
-        throw new Error(doctorOutput?.error || 'Doctor command failed');
-      }
+      setReport(await window.electronAPI.runDoctor())
     } catch (error) {
-      const errorLog: DoctorLogEntry = {
-        timestamp: new Date().toISOString(),
-        level: 'error',
-        message: `❌ Doctor failed: ${error instanceof Error ? error.message : String(error)}`,
-        type: 'status'
-      };
-      setLogs(prev => [...prev, errorLog]);
-      setSummary(prev => ({ ...prev, status: 'error' }));
-    } finally {
-      setIsRunning(false);
-      const now = new Date();
-      setLastRun(now);
-      // Persist to Electron config
-      try {
-        const cfg = await window.electronAPI?.getConfig?.() || {};
-        cfg.doctorLastRun = now.toISOString();
-        await window.electronAPI?.saveConfig?.(cfg);
-      } catch {}
+      setReport({ findings: [], error: String(error) })
     }
-  };
+    const now = new Date().toISOString()
+    localStorage.setItem(LAST_RUN_KEY, now)
+    setLastRun(now)
+    setBusy(null)
+  }
 
-  // Pattern matchers for panel headers. Mirrors managers/doctor-manager.ts
-  // so per-line log coloring matches the badge counts the main process
-  // returns. Order matters — most specific first.
-  const PANEL_ERROR_RE = /^[\s│┌└├─◇◆◐◯╭╮╯╰┤┬┴┼]*Doctor errors\b/i;
-  const PANEL_WARNING_RE = /^[\s│┌└├─◇◆◐◯╭╮╯╰┤┬┴┼]*Doctor warnings\b/i;
-  const PANEL_CHANGES_RE = /^[\s│┌└├─◇◆◐◯╭╮╯╰┤┬┴┼]*Doctor changes\b/i;
-  const PANEL_GENERIC_RE = /^[\s│┌└├─◇◆◐◯╭╮╯╰┤┬┴┼]*[A-Z][\w\s/]*?\s+[─╮╭]/;
-  const BULLET_RE = /^[\s│┌└├─◇◆◐◯╭╮╯╰┤┬┴┼]*-\s/;
+  const repair = async () => {
+    setBusy('repairing')
+    setRepairResult(await window.electronAPI.repairOpenClaw().catch(() => 'failed' as const))
+    await check()
+  }
 
-  // Strip the leading box-drawing prefix to see what a line ACTUALLY says.
-  const BOX_PREFIX_STRIP_RE = /^[\s│┌└├─◇◆◐◯╭╮╯╰┤┬┴┼]+/;
-  // Lines that are purely box-drawing separators carry no signal.
-  const PURE_SEPARATOR_RE = /^[─╮╭╯┤├]+$/;
-  // Trailing box-drawing on the right side of a panel row.
-  const TRAILING_BOX_RE = /[\s│]+$/;
+  const createSupportFile = async () => {
+    setSupportFile('creating')
+    setSupportFile(await window.electronAPI.createSupportFile().then(() => null, () => 'failed' as const))
+  }
 
-  const renderDoctorLogs = (output: string, errors: string) => {
-    const lines = (output + '\n' + errors).split('\n');
-    const parsedLogs: DoctorLogEntry[] = [];
+  const problems = report?.findings.filter(({ severity }) => severity === 'error') ?? []
+  const hints = report?.findings.filter(({ severity }) => severity === 'warning') ?? []
+  const answer = doctorAnswer(report, status, repairResult)
+  const startup = startupMessage(status)
+  const repaired = repairResult === 'repaired'
+  /** What the page is for; the hints may name the cause. */
+  const wrong = answer === 'problems' || answer === 'problemsLeft' || answer === 'startFailed' || answer === 'checkFailed'
+  const say = (...keys: string[]) => sentences(i18n.language, ...keys.map((key) => t(key)))
 
-    // Track the enclosing panel's severity so each bullet inherits the
-    // right color. Default to error for bare top-level bullets.
-    let currentSeverity: 'error' | 'warning' | 'info' | 'success' = 'error';
+  const answers: Record<DoctorAnswer, { tone?: Tone; title: string; text: string }> = {
+    idle: { title: t('doctor.idleTitle'), text: t('doctor.idleText') },
+    checkFailed: { tone: 'bad', title: t('doctor.checkFailed'), text: t(repaired ? 'doctor.askHelp' : 'doctor.repairNote') },
+    problems: { tone: 'bad', title: t('doctor.needsRepair', { count: problems.length }), text: t('doctor.repairNote') },
+    problemsLeft: { tone: 'bad', title: t('doctor.left', { count: problems.length }), text: say('doctor.leftText', 'doctor.askHelp') },
+    startFailed: {
+      tone: 'bad',
+      title: t('startup.crashed'),
+      text: say(
+        startup?.key === 'startup.setupFailed' ? startup.key : 'doctor.noCause',
+        repaired ? 'doctor.askHelp' : 'doctor.repairNote',
+      ),
+    },
+    starting: { title: t('home.startingTitle'), text: t(startup?.tone === 'progress' ? startup.key : 'home.startingText') },
+    off: { title: t('doctor.noProblems'), text: t('doctor.off') },
+    safetyUnchecked: { tone: 'warn', title: t('doctor.noProblemsSoFar'), text: t('doctor.safetyUnchecked') },
+    noProblems: { tone: 'ok', title: t('doctor.noProblems'), text: t('doctor.noProblemsText') },
+  }
+  const shown =
+    busy === 'repairing' ? { title: t('doctor.repairingTitle'), text: t('doctor.repairing') }
+    : busy === 'checking' ? { title: t('doctor.checking'), text: t('doctor.checkingText') }
+    : answers[answer]
 
-    lines.forEach((rawLine) => {
-      const trimmedLine = rawLine.trim();
-      if (!trimmedLine) return;
-
-      // Panel transitions — update current severity, don't emit a log entry.
-      if (PANEL_ERROR_RE.test(trimmedLine)) { currentSeverity = 'error'; return; }
-      if (PANEL_WARNING_RE.test(trimmedLine)) { currentSeverity = 'warning'; return; }
-      if (PANEL_CHANGES_RE.test(trimmedLine)) { currentSeverity = 'info'; return; }
-      if (PANEL_GENERIC_RE.test(trimmedLine)) { currentSeverity = 'warning'; return; }
-
-      // Strip the box-drawing prefix + trailing chars to see the actual content.
-      // A clack box-drawing row looks like:
-      //   │  - real content here  │
-      // After stripping leading box chars and trailing │, we get the meat.
-      const inside = trimmedLine.replace(BOX_PREFIX_STRIP_RE, '').replace(TRAILING_BOX_RE, '');
-      // Skip lines that are 100% decorative — empty box rows, separator runs,
-      // closing corners. These are the bulk of "yellow noise" in the log pane.
-      if (!inside) return;
-      if (PURE_SEPARATOR_RE.test(inside)) return;
-
-      let level: DoctorLogEntry['level'] = 'info';
-      let type: DoctorLogEntry['type'] = 'status';
-      let message = inside;
-
-      // Forward-compat: doctor --fix emits explicit success markers.
-      if (/^✅|^Applied:|^Fixed:|^Repaired:/i.test(inside)) {
-        level = 'success';
-        type = 'fix';
-        message = `✅ ${inside.replace(/^✅\s*/, '')}`;
-      } else if (/^-\s/.test(inside)) {
-        // Bullet inherits the panel's severity. "No issues/warnings"
-        // is informational ("- No issues detected.").
-        if (/^-\s+No\s/i.test(inside)) {
-          type = 'status';
-          level = 'info';
-        } else if (currentSeverity === 'error') {
-          type = 'error';
-          level = 'error';
-        } else if (currentSeverity === 'warning') {
-          type = 'warning';
-          level = 'warning';
-        } else if (currentSeverity === 'info') {
-          // "Doctor changes" panel — auto-fix previews, NOT problems.
-          type = 'preview';
-          level = 'info';
-        }
-      }
-      // Prose lines (not bullets, not success markers) fall through to
-      // level='info' / type='status'. They render with a transparent
-      // background — visible for context but not screaming for attention.
-
-      parsedLogs.push({
-        timestamp: new Date().toISOString(),
-        level,
-        message,
-        type,
-      });
-    });
-
-    setLogs((prev) => [...prev, ...parsedLogs]);
-  };
-
-  const getStatusIcon = () => {
-    switch (summary.status) {
-      case 'running':
-        return <Loader2 className="h-5 w-5 animate-spin" style={{ color: colors.accent.blue }} />;
-      case 'success':
-        return <CheckCircle className="h-5 w-5" style={{ color: colors.accent.green }} />;
-      case 'warning':
-        return <AlertCircle className="h-5 w-5" style={{ color: colors.accent.yellow }} />;
-      case 'error':
-        return <XCircle className="h-5 w-5" style={{ color: colors.accent.red }} />;
-      default:
-        return <Stethoscope className="h-5 w-5" style={{ color: colors.text.muted }} />;
-    }
-  };
-
-  const getLogIcon = (entry: DoctorLogEntry) => {
-    switch (entry.level) {
-      case 'success':
-        return <CheckCircle className="h-4 w-4 flex-shrink-0" style={{ color: colors.accent.green }} />;
-      case 'warning':
-        return <AlertCircle className="h-4 w-4 flex-shrink-0" style={{ color: colors.accent.yellow }} />;
-      case 'error':
-        return <XCircle className="h-4 w-4 flex-shrink-0" style={{ color: colors.accent.red }} />;
-      default:
-        return <Terminal className="h-4 w-4 flex-shrink-0" style={{ color: colors.text.muted }} />;
-    }
-  };
+  const repairButton = (variant: 'primary' | 'secondary') => (
+    <Button variant={variant} icon={Wrench} busy={busy === 'repairing'} disabled={busy !== null} onClick={repair}>{t('doctor.repair')}</Button>
+  )
 
   return (
-    <div className="h-full flex flex-col p-6 gap-6">
-      <div className="flex items-center justify-between flex-shrink-0">
-        <div className="flex items-center gap-3">
-          {getStatusIcon()}
-          <div className="flex items-baseline gap-2">
-            <h2 className="font-display text-lg font-bold tracking-tight" style={{ color: colors.text.header }}>
-              {t('doctor.title')}
-            </h2>
-            <p className="text-sm" style={{ color: colors.text.muted }}>
-              {t('doctor.subtitle')}
-            </p>
-          </div>
-        </div>
-        <Button
-          onClick={runDiagnostics}
-          disabled={isRunning}
-          className="flex items-center gap-2 px-6 py-2"
-          style={{
-            backgroundColor: colors.accent.brand,
-            color: colors.button.primaryFg,
-          }}
-        >
-          {isRunning ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              {t('doctor.running')}
-            </>
-          ) : (
-            <>
-              <PlayCircle className="h-4 w-4" />
-              {t('doctor.runDiagnostics')}
-            </>
-          )}
-        </Button>
-      </div>
+    <Page title={t('nav.doctor')} subtitle={t('doctor.subtitle')}>
+      {repairResult && !busy && answer !== 'problemsLeft' && (
+        <Notice tone={REPAIR_TONES[repairResult]}>{t(`doctor.repairResult.${repairResult}`)}</Notice>
+      )}
 
-      {/* Status Summary — 4 cards. The Warnings card was previously
-          conflated into Problems Found, producing scary "N issues
-          detected" badges for what were really yellow advisories. */}
-      <div className="grid grid-cols-4 gap-4 flex-shrink-0">
-        {/* Errors (red) — true blockers from "Doctor errors" panels. */}
-        <Card className="border-0 shadow-none" style={{ backgroundColor: colors.bg.secondary }}>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-baseline gap-2">
-                <span className="font-display text-2xl font-bold tracking-tight" style={{ color: colors.text.header }}>{summary.problemsFound}</span>
-                <span className="text-sm" style={{ color: colors.text.muted }}>{t('doctor.problemsFound')}</span>
-              </div>
-              <XCircle className="h-6 w-6 flex-shrink-0" style={{ color: colors.accent.red }} />
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Warnings (yellow) — advisories from "Doctor warnings" + generic panels. */}
-        <Card className="border-0 shadow-none" style={{ backgroundColor: colors.bg.secondary }}>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-baseline gap-2">
-                <span className="font-display text-2xl font-bold tracking-tight" style={{ color: colors.text.header }}>{summary.warningsFound}</span>
-                <span className="text-sm" style={{ color: colors.text.muted }}>{t('doctor.warningsFound', 'Warnings')}</span>
-              </div>
-              <AlertCircle className="h-6 w-6 flex-shrink-0" style={{ color: colors.accent.yellow }} />
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Fixes Previewed (info) — "Doctor changes" panel entries the
-            gateway would auto-apply on `doctor --fix`. Not problems. */}
-        <Card className="border-0 shadow-none" style={{ backgroundColor: colors.bg.secondary }}>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-baseline gap-2">
-                <span className="font-display text-2xl font-bold tracking-tight" style={{ color: colors.text.header }}>{summary.fixesPreviewed}</span>
-                <span className="text-sm" style={{ color: colors.text.muted }}>{t('doctor.fixesPreviewed', 'Fixes Previewed')}</span>
-              </div>
-              <CheckCircle className="h-6 w-6 flex-shrink-0" style={{ color: colors.accent.green }} />
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Last run timestamp. */}
-        <Card className="border-0 shadow-none" style={{ backgroundColor: colors.bg.secondary }}>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex flex-col gap-1">
-                <span className="text-sm" style={{ color: colors.text.muted }}>{t('doctor.lastRun')}</span>
-                <span className="text-sm font-medium" style={{ color: colors.text.header }}>
-                  {lastRun ? lastRun.toLocaleString() : t('common.never')}
-                </span>
-              </div>
-              <Clock className="h-6 w-6 flex-shrink-0" style={{ color: colors.text.muted }} />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Doctor Output Logs */}
-      <Card className="flex-1 flex flex-col min-h-0 border-0 shadow-none" style={{ backgroundColor: colors.bg.secondary }}>
-        <CardContent className="flex-1 flex flex-col min-h-0 p-0">
-          {/* Test seam: the Doctor report must be assertable on its own. The
-              dashboard renders chat alongside this pane, so scraping the whole
-              body sweeps in the persisted chat transcript and any historical
-              error text in it. */}
-          <div
-            ref={logContainerRef}
-            data-testid="doctor-output"
-            className="flex-1 overflow-y-auto space-y-1"
-            style={{
-              backgroundColor: colors.bg.tertiary,
-            }}
-          >
-            {logs.length === 0 ? (
-              <div className="flex items-center justify-center h-full text-center">
-                <div>
-                  <Shield className="h-12 w-12 mx-auto mb-4" style={{ color: colors.text.muted }} />
-                  <p className="text-base" style={{ color: colors.text.muted }}>
-                    {t('doctor.clickToStart')}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              [...logs].toReversed().map((entry, index) => (
-                <div
-                  key={index}
-                  className="flex items-start gap-2 px-3 py-1.5 rounded-md hover:bg-opacity-50 transition-colors"
-                  style={{
-                    // Only TINT the background when the line has its own
-                    // pill (real actionable item). Prose / status lines
-                    // are level='info' but type='status' — we render them
-                    // transparently so the log pane isn't a wall of yellow
-                    // when a warning panel has lots of contextual prose.
-                    backgroundColor: entry.type === 'error' ? `${colors.accent.red}15` :
-                                   entry.type === 'warning' ? `${colors.accent.yellow}15` :
-                                   entry.type === 'fix' ? `${colors.accent.green}15` :
-                                   entry.type === 'preview' ? `${colors.accent.blue}15` :
-                                   'transparent'
+      {/* The end-to-end tests read the report here: the chat next to it may hold old error texts. */}
+      <div data-testid="doctor-output" className="space-y-5">
+        <div role="status">
+          <Empty
+            className="mx-0 max-w-2xl py-2"
+            title={
+              <span className="flex items-start gap-2">
+                {shown.tone && <ToneIcon tone={shown.tone} className="mt-[5px]" />}
+                {shown.title}
+              </span>
+            }
+            text={shown.text}
+            action={
+              <>
+                {wrong && repairButton(repaired ? 'secondary' : 'primary')}
+                {(answer === 'off' || answer === 'startFailed') && (
+                  <Button variant={answer === 'off' ? 'primary' : 'secondary'} icon={Play} disabled={busy !== null} onClick={() => void start()}>
+                    {t('home.start')}
+                  </Button>
+                )}
+                <Button
+                  variant={answer === 'idle' || answer === 'safetyUnchecked' ? 'primary' : 'secondary'}
+                  icon={Stethoscope}
+                  busy={busy === 'checking'}
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setRepairResult(null)
+                    void check()
                   }}
                 >
-                  {getLogIcon(entry)}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="text-xs font-medium tracking-wide"
-                        style={{ color: colors.text.muted }}
-                      >
-                        {new Date(entry.timestamp).toLocaleTimeString()}
-                      </span>
-                      {entry.type && entry.type !== 'status' && (
-                        <span
-                          className="text-xs px-2 py-1 rounded-full font-medium uppercase tracking-wide"
-                          style={{
-                            backgroundColor:
-                              entry.type === 'error' ? colors.accent.red :
-                              entry.type === 'warning' ? colors.accent.yellow :
-                              entry.type === 'fix' ? colors.accent.green :
-                              entry.type === 'preview' ? colors.accent.blue :
-                              colors.accent.blue,
-                            color: colors.button.primaryFg,
-                            opacity: 0.95
-                          }}
-                        >
-                          {entry.type === 'error' ? t('doctor.error', 'Error') :
-                           entry.type === 'warning' ? t('doctor.warning', 'Warning') :
-                           entry.type === 'fix' ? t('doctor.fix') :
-                           entry.type === 'preview' ? t('doctor.preview', 'Preview') :
-                           t('doctor.status')}
-                        </span>
-                      )}
-                    </div>
-                    <p
-                      className="text-sm leading-relaxed font-medium break-words"
-                      style={{
-                        // Same idea as background: only color the text
-                        // when this row has a pill. Prose/status lines
-                        // use the muted header color so they read like
-                        // context, not severity.
-                        color: entry.type === 'fix' ? colors.accent.green :
-                               entry.type === 'warning' ? colors.accent.yellow :
-                               entry.type === 'error' ? colors.accent.red :
-                               entry.type === 'preview' ? colors.accent.blue :
-                               colors.text.normal,
-                        fontFamily: 'inherit'
-                      }}
-                    >
-                      {entry.message}
-                    </p>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </CardContent>
-      </Card>
+                  {t('doctor.check')}
+                </Button>
+                {lastRun && !busy && (
+                  <span className="self-center text-sm text-soft">
+                    {t('doctor.lastRun', { time: new Date(lastRun).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }) })}
+                  </span>
+                )}
+              </>
+            }
+          />
+        </div>
 
-    </div>
-  );
+        {problems.length > 0 && <Findings findings={problems} tone="bad" />}
+        {report?.safetyUnchecked && !busy && answer !== 'safetyUnchecked' && <Notice tone="warn">{t('doctor.safetyUnchecked')}</Notice>}
+
+        {hints.length > 0 && (
+          <More key={String(wrong)} open={wrong} summary={t('doctor.hints', { total: hints.length })}>
+            <p className="max-w-[75ch] text-soft">{t('doctor.hintsText')}</p>
+            <Findings findings={hints} tone="warn" />
+            {!wrong && (
+              <div className="flex items-center gap-4">
+                {repairButton('secondary')}
+                <p className="text-soft">{t('doctor.repairNote')}</p>
+              </div>
+            )}
+          </More>
+        )}
+      </div>
+
+      <div className="space-y-2.5">
+        <Rows>
+          <Row
+            icon={FileArchive}
+            title={t('doctor.helpTitle')}
+            text={t('doctor.supportFileNote')}
+            actions={
+              <Button busy={supportFile === 'creating'} onClick={createSupportFile}>{t('doctor.supportFile')}</Button>
+            }
+          />
+        </Rows>
+        {supportFile === 'failed' && <Notice tone="bad">{t('doctor.supportFileFailed')}</Notice>}
+      </div>
+    </Page>
+  )
+}
+
+function Findings({ findings, tone }: { findings: DoctorReport['findings']; tone: Tone }) {
+  return (
+    <Rows>
+      {findings.map(({ message, fixHint }, index) => (
+        <li key={index} className="flex items-start gap-3 px-5 py-3.5 text-sm">
+          <ToneIcon tone={tone} className="mt-px" />
+          <div className="min-w-0 select-text break-words">
+            <p className="whitespace-pre-line text-ink">{message}</p>
+            {fixHint && <p className="mt-1 text-soft">{fixHint}</p>}
+          </div>
+        </li>
+      ))}
+    </Rows>
+  )
 }

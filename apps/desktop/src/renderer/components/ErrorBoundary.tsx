@@ -51,13 +51,13 @@ export class ErrorBoundary extends React.Component<Props, State> {
           height: '100vh',
           padding: 24,
           textAlign: 'center',
-          background: '#0b0b0f',
-          color: '#e6e6ea',
-          fontFamily: 'system-ui, sans-serif',
+          background: '#0a1a27',
+          color: '#d2e1e8',
+          fontFamily: "'Atkinson Hyperlegible Next', system-ui, sans-serif",
         }}
       >
-        <div style={{ fontSize: 18, fontWeight: 700 }}>Something went wrong</div>
-        <div style={{ fontSize: 13, opacity: 0.7, maxWidth: 520, wordBreak: 'break-word' }}>
+        <div style={{ fontSize: 20, fontWeight: 700, color: '#eef6f9' }}>Something went wrong</div>
+        <div style={{ fontSize: 14, maxWidth: 520, wordBreak: 'break-word' }}>
           {error.message || 'The interface hit an unexpected error.'}
         </div>
         <button
@@ -65,11 +65,10 @@ export class ErrorBoundary extends React.Component<Props, State> {
           style={{
             marginTop: 8,
             padding: '8px 18px',
-            borderRadius: 8,
+            borderRadius: 10,
             border: 'none',
-            cursor: 'pointer',
-            background: '#5b5bd6',
-            color: '#fff',
+            background: '#ff4d4d',
+            color: '#06131d',
             fontSize: 14,
             fontWeight: 600,
           }}

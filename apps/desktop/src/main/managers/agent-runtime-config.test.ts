@@ -1,7 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  setAgentRuntime,
-  getAgentRuntime,
   migrateLegacyAgentRuntime,
 } from "./agent-runtime-config";
 
@@ -20,61 +18,6 @@ function rosterEntries(cfg: any): any[] {
   return Array.isArray(cfg?.agents?.list) ? cfg.agents.list : []
 }
 const agentAt = (cfg: any, index: number): any => rosterEntries(cfg)[index]
-
-describe("setAgentRuntime", () => {
-  it("creates models record and per-model slot when missing", () => {
-    const entry: any = { id: "main" };
-    setAgentRuntime(entry, "openai/gpt-5", "codex");
-    expect(entry.models["openai/gpt-5"].agentRuntime).toEqual({ id: "codex" });
-  });
-
-  it("is idempotent when the same id is written twice", () => {
-    const entry: any = { id: "main", models: { "openai/gpt-5": { agentRuntime: { id: "codex" } } } };
-    const before = entry.models["openai/gpt-5"].agentRuntime;
-    setAgentRuntime(entry, "openai/gpt-5", "codex");
-    // Should not allocate a new object on no-op write.
-    expect(entry.models["openai/gpt-5"].agentRuntime).toBe(before);
-  });
-
-  it("overwrites an existing different id", () => {
-    const entry: any = { id: "main", models: { "openai/gpt-5": { agentRuntime: { id: "codex" } } } };
-    setAgentRuntime(entry, "openai/gpt-5", "pi");
-    expect(entry.models["openai/gpt-5"].agentRuntime).toEqual({ id: "pi" });
-  });
-
-  it("does not clobber unrelated keys on the per-model slot", () => {
-    const entry: any = {
-      id: "main",
-      models: { "openai/gpt-5": { agentRuntime: { id: "codex" }, customField: 42 } },
-    };
-    setAgentRuntime(entry, "openai/gpt-5", "pi");
-    expect(entry.models["openai/gpt-5"].customField).toBe(42);
-  });
-});
-
-describe("getAgentRuntime", () => {
-  it("returns canonical per-model value when present", () => {
-    const entry: any = { models: { "openai/gpt-5": { agentRuntime: { id: "codex" } } } };
-    expect(getAgentRuntime(entry, "openai/gpt-5")).toBe("codex");
-  });
-
-  it("falls back to legacy top-level field", () => {
-    const entry: any = { agentRuntime: { id: "codex-legacy" } };
-    expect(getAgentRuntime(entry, "openai/gpt-5")).toBe("codex-legacy");
-  });
-
-  it("prefers canonical over legacy when both are set", () => {
-    const entry: any = {
-      agentRuntime: { id: "legacy-stale" },
-      models: { "openai/gpt-5": { agentRuntime: { id: "canonical" } } },
-    };
-    expect(getAgentRuntime(entry, "openai/gpt-5")).toBe("canonical");
-  });
-
-  it("returns undefined when neither is set", () => {
-    expect(getAgentRuntime({}, "openai/gpt-5")).toBeUndefined();
-  });
-});
 
 describe("migrateLegacyAgentRuntime", () => {
   it("returns { changed: false } on a clean config", () => {

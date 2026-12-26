@@ -1,7 +1,7 @@
 {
   "name": "moltbot-easy-desktop",
   "productName": "Openclaw Easy",
-  "version": "2026.12.21",
+  "version": "2026.12.26",
   "description": "User-friendly installer for OpenClaw AI assistant",
   "main": "out/main/index.js",
   "homepage": "https://openclaw-easy.com",
@@ -11,12 +11,9 @@
   },
   "scripts": {
     "predev": "node scripts/ensure-control-ui.mjs",
-    "dev": "unset ELECTRON_RUN_AS_NODE && node scripts/patch-electron-plist.js && electron-vite dev",
-    "predev:classic": "node scripts/ensure-control-ui.mjs",
-    "dev:classic": "unset ELECTRON_RUN_AS_NODE && node scripts/patch-electron-plist.js && VITE_OLD_UI=1 electron-vite dev",
+    "dev": "unset ELECTRON_RUN_AS_NODE && node -e \"require('electron')\" && node scripts/patch-electron-plist.js && electron-vite dev",
     "prebuild": "node scripts/ensure-control-ui.mjs",
     "build": "electron-vite build",
-    "build:classic": "VITE_OLD_UI=1 electron-vite build",
     "preview": "electron-vite preview",
     "package": "electron-builder --mac",
     "dist": "npm run build && electron-builder --mac",
@@ -30,17 +27,6 @@
   },
   "dependencies": {
     "@electron-toolkit/utils": "^3.0.0",
-    "@fontsource-variable/inter": "^5.2.8",
-    "@radix-ui/react-alert-dialog": "^1.0.5",
-    "@radix-ui/react-dialog": "^1.0.5",
-    "@radix-ui/react-label": "^2.0.2",
-    "@radix-ui/react-progress": "^1.0.3",
-    "@radix-ui/react-scroll-area": "^1.0.5",
-    "@radix-ui/react-select": "^2.0.0",
-    "@radix-ui/react-slot": "^1.0.2",
-    "@radix-ui/react-tabs": "^1.0.4",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.0",
     "cmdk": "^1.1.1",
@@ -57,7 +43,7 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
-    "@playwright/test": "1.61.1",
+    "@playwright/test": "1.66.0",
     "@types/dompurify": "^3.2.0",
     "@types/marked": "^6.0.0",
     "@types/node": "^20.11.0",
@@ -67,99 +53,19 @@
     "@typescript-eslint/parser": "^8.57.0",
     "@vitejs/plugin-react": "^4.2.1",
     "autoprefixer": "^10.4.17",
-    "electron": "^33.4.11",
+    "electron": "^45.8.2",
     "electron-builder": "^25.1.0",
     "electron-vite": "^2.3.0",
     "eslint": "^8.56.0",
     "eslint-plugin-react": "^7.33.2",
     "eslint-plugin-react-hooks": "^4.6.0",
-    "playwright": "^1.60.0",
     "postcss": "^8.4.33",
     "prettier": "^3.2.4",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "tailwindcss": "^3.4.1",
-    "tailwindcss-animate": "^1.0.7",
     "typescript": "^5.3.3",
     "vite": "^5.0.12",
     "vitest": "^1.2.0"
-  },
-  "build": {
-    "appId": "com.openclaw-easy.app",
-    "productName": "Openclaw Easy",
-    "directories": {
-      "output": "dist-electron"
-    },
-    "files": [
-      "out/**/*",
-      "resources/**/*"
-    ],
-    "extraResources": [
-      {
-        "from": "resources/openclaw",
-        "to": "openclaw"
-      },
-      {
-        "from": "resources/bun",
-        "to": "bun"
-      }
-    ],
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "resources/icons/icon.ico"
-    },
-    "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        }
-      ],
-      "icon": "resources/icons/icon.icns",
-      "category": "public.app-category.productivity"
-    },
-    "linux": {
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "resources/icons/icon.png"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
-    },
-    "dmg": {
-      "background": "resources/dmg-background.png",
-      "iconSize": 100,
-      "contents": [
-        {
-          "x": 130,
-          "y": 220
-        },
-        {
-          "x": 410,
-          "y": 220,
-          "type": "link",
-          "path": "/Applications"
-        }
-      ]
-    }
   }
 }

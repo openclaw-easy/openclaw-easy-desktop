@@ -59,11 +59,6 @@ export class EnvironmentManager {
     await this.cleanupGlobalProviderEnv()
   }
 
-  /** Config-change hook — same idempotent cleanup. */
-  async updateEnvironmentVariables(): Promise<void> {
-    await this.cleanupGlobalProviderEnv()
-  }
-
   private async cleanupGlobalProviderEnv(): Promise<void> {
     try {
       const removedBlock = this.removeManagedShellRcBlocks()
