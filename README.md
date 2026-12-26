@@ -53,8 +53,8 @@ the installers on the website.
 
 ## 60-second start
 
-1. **[Download](https://openclaw-easy.com)** the macOS `.dmg` / `.pkg` or the Windows `.exe`. On a
-   Mac you need macOS 13.5 or newer.
+1. **[Download](https://openclaw-easy.com)** the macOS `.dmg` or the Windows `.exe`. On a Mac you
+   need macOS 13.5 or newer.
 2. **Open it.** The *Home* page leads you through the next steps.
 3. **Choose your AI** on the page *AI provider*: **an account you already have** (ChatGPT,
    OpenRouter, Grok or GitHub Copilot), **your own API key**, or **a model on this computer** with
@@ -138,7 +138,12 @@ OpenRouter.
 
 ## Privacy
 
-This is the part worth being precise about, so here is exactly what the app does and does not do.
+This is the part worth being precise about, so here is exactly what the app does and does not do
+when you build it from this repository.
+
+The installers on [openclaw-easy.com](https://openclaw-easy.com) contain two more things: an optional
+hosted AI, which needs an account with us, and usage data, which they send only if you say yes. The
+[privacy policy](https://openclaw-easy.com/privacy.html) describes both.
 
 - **No account with us.** There is no sign-up. Nothing identifies you to us.
 - **No telemetry.** [`telemetry-manager.ts`](apps/desktop/src/main/managers/telemetry-manager.ts)
