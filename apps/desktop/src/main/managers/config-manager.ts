@@ -18,7 +18,7 @@ import { listAgents, ensureAgent } from './agent-roster'
 import { buildAuthProfileSyncCommand } from './auth-profile-sync'
 import { getPrimaryModel, joinModelRef, setFallbackModels, setPrimaryModel, splitModelRef, type ModelRef } from '../../shared/modelRef'
 import { localEntry, ownKeyEntry, refreshProviderEntries } from './provider-entries'
-import { replaceRetiredModels, wasReplacedByOldRepair } from './provider-choice'
+import { replaceRetiredChoices, replaceRetiredModels, wasReplacedByOldRepair } from './provider-choice'
 import {
   ConfigFiles,
   ConfigIncludeWriteError,
@@ -559,12 +559,10 @@ export class ConfigManager {
     let retired: string[] = []
     await this.mutateConfig((config) => (retired = replaceRetiredModels(config)).length > 0)
     for (const model of retired) {
-      const successor = RETIRED_MODELS[model]
-      this.notify({ id: 'modelRetired', params: { retired: model, successor } })
-      if (appConfig?.aiProvider === 'byok' && `${appConfig.byok?.provider}/${appConfig.byok?.model}` === model) {
-        appConfig.byok.model = splitModelRef(successor)!.model
-        await this.saveAppConfig({ ...appConfig, oldRuntimesRemoved: true })
-      }
+      this.notify({ id: 'modelRetired', params: { retired: model, successor: RETIRED_MODELS[model] } })
+    }
+    if (appConfig && replaceRetiredChoices(appConfig, await this.loadConfig())) {
+      await this.saveAppConfig({ ...appConfig, oldRuntimesRemoved: true })
     }
   }
 

@@ -31,13 +31,10 @@ export function wasReplacedByOldRepair(chosen: { provider: string; model: string
  * provider has shut down. Returns the ones it found.
  */
 export function replaceRetiredModels(config: any): string[] {
-  const providers = config.models?.providers ?? {}
   const found = new Set<string>()
   const successor = (ref: any): any => {
-    const next = RETIRED_MODELS[ref]
-    const provider = splitModelRef(ref)?.provider
-    if (!next || !provider || !usesProviderAddress(provider, providers[provider])) return ref
-    found.add(ref)
+    const next = successorOf(ref, config)
+    if (next !== ref) found.add(ref)
     return next
   }
   const holders = [config.agents?.defaults, ...listAgents(config).map(({ id }) => ensureAgent(config, id))]
@@ -50,4 +47,23 @@ export function replaceRetiredModels(config: any): string[] {
     }
   }
   return [...found]
+}
+
+/**
+ * The same for the choices saved in this app. Also the ones that are not in
+ * use: they are written to openclaw.json when the user goes back to them.
+ */
+export function replaceRetiredChoices(app: any, config: any): boolean {
+  const before = JSON.stringify(app)
+  const ref = `${app.byok?.provider}/${app.byok?.model}`
+  const next = successorOf(ref, config)
+  if (next !== ref) app.byok.model = splitModelRef(next)!.model
+  if (app.backupModel) app.backupModel = successorOf(app.backupModel, config)
+  return JSON.stringify(app) !== before
+}
+
+function successorOf(ref: any, config: any): any {
+  const provider = splitModelRef(ref)?.provider
+  const isTheirs = provider && usesProviderAddress(provider, config.models?.providers?.[provider])
+  return (isTheirs && RETIRED_MODELS[ref]) || ref
 }

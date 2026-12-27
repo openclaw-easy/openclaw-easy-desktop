@@ -362,6 +362,20 @@ describe('the model the user chose', () => {
         expect((await mgr.getAppConfig()).byok.model).toBe('google/gemini-3.1-pro-preview')
       })
 
+      it('does not come back with a saved choice that is not in use', async () => {
+        await mgr.saveAppConfig({ ...own('openai', 'o4-mini'), ...local('qwen3:8b'), backupModel: 'openai/o4-mini' })
+        const model = { primary: 'ollama/qwen3:8b', fallbacks: ['openai/o4-mini'] }
+        write({ agents: { defaults: { model } }, models: { providers: { openai } } })
+        await mgr.reconcileActiveProvider()
+        expect(read().agents.defaults.model.fallbacks).toEqual(['openai/gpt-6.1-terra'])
+        expect(await mgr.getAppConfig()).toMatchObject({
+          aiProvider: 'local',
+          byok: { provider: 'openai', model: 'gpt-6.1-terra' },
+          local: { model: 'qwen3:8b' },
+          backupModel: 'openai/gpt-6.1-terra',
+        })
+      })
+
       it('stays when the user reaches it through a server of their own', async () => {
         const config = { agents, models: { providers: { openai: { ...openai, baseUrl: 'https://proxy.example/v1' } } } }
         write(config)
