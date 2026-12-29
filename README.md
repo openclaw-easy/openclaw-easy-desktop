@@ -258,3 +258,7 @@ copyright the OpenClaw Foundation; its notice is at [`openclaw/LICENSE`](opencla
 <p align="center">
   <sub>Built on <a href="https://github.com/openclaw/openclaw">OpenClaw</a> by the <a href="https://github.com/openclaw-easy">OpenClaw Easy</a> team.</sub>
 </p>
+
+<p align="center">
+  <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives" height="12" /></a>
+</p>
